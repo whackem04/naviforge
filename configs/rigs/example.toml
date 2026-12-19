@@ -1,0 +1,29 @@
+# Example rig profile: a GPU box that also serves a long-running model server (and maybe an embedding /
+# rerank service) on a fixed daily schedule. Copy it, set your own values, and pass --rig FILE (or TBX_RIG=FILE);
+# keep your real profile out of version control (private/ is gitignored). Guards only run with --rig-guards,
+# or guards = true below.
+#
+#   ./tbx serve configs/presets/2x-dual-citron-shared-card1.toml --rig configs/rigs/example.toml --rig-guards --run
+#   TBX_RIG=configs/rigs/example.toml ./bench/phase0-run.sh --rig-guards --dry-run
+#
+# prod_host: health endpoints are probed here. Override per machine with TBX_PROD_HOST; keep private addresses
+# out of this file.
+[rig]
+name = "example"
+guards = false
+timezone = "UTC"
+weekdays = [1, 2, 3, 4, 5]          # ISO weekdays the windows apply to (Mon-Fri)
+gpu_block = ["08:00", "16:00"]       # tbx serve --run refuses to start GPU servers in this window (an end before
+                                     # the start crosses midnight: ["22:00", "06:00"])
+phase0_block = ["06:00", "16:00"]    # phase0 runs need ~2 h of headroom before the shared server is due
+watchdog = "07:50"                   # phase0 kills its own lab processes from here until the block ends
+prod_host = "127.0.0.1"
+prod_required_ports = [18200]        # shared model server: must answer /health 200 or phase0 refuses
+prod_watch_ports = [18201, 18202]    # embedding / rerank: warned about, never touched
+prod_service = "model-server.service"
+
+# Domain vocabulary (here: finance words) routes to the logic (thinking-on) route of the split router on this rig only.
+[router.split]
+extra_logic_patterns = [
+  '\b(?:buy|sell|hold|bullish|bearish|ticker|portfolio|position size|stop[- ]loss|earnings|valuation)\b',
+]

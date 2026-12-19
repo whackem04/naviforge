@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "naviforge"
+dynamic = ["version"]
+description = "Run LLMs fast and measurably on one or two Radeon RX 7900 XT cards: router, benchmarks, evals, safe tuning."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Navi Forge contributors" }]
+keywords = ["llm", "inference", "vulkan", "amd", "radeon", "llama.cpp", "benchmark"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: Console",
+]
+# The toolbox itself is stdlib only. The trader eval's hidden tests need these in the interpreter that grades them.
+dependencies = []
+
+[project.optional-dependencies]
+eval = ["pytest>=8", "numpy>=1.26", "pandas>=2.1"]
+
+[project.scripts]
+tbx = "naviforge.cli:main"
+
+[tool.setuptools]
+packages = ["naviforge", "toolbox"]
+
+[tool.setuptools.package-data]
+naviforge = ["data/*.json"]
+
+[tool.setuptools.dynamic]
+version = { attr = "naviforge.__version__" }

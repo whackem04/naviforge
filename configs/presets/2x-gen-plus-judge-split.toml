@@ -1,0 +1,71 @@
+name = "2x-gen-plus-judge-split"
+description = "Split routing preset: card 0 Citron IQ3 256K + DFlash2 generates, card 1 llama.cpp IQ4_XS judges. Logic/math -> thinking on + speed; coding -> thinking off + retry_verifier"
+cards = 2
+allowed_ports = [18080, 18099]
+
+# Model files. Defaults are the Qwen4-35B-A3B files the results were measured with; override per run with
+# tbx serve PRESET --var NAME=PATH (or --model / --draft), or env TBX_VAR_<NAME>. {models} = --models DIR,
+# else $TBX_MODELS_DIR, else {lab}/models.
+[vars]
+model = "{models}/iq3/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+draft = "{models}/draft/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+judge_model = "{models}/unsloth/iq4xs-bench/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+
+[[instances]]
+name = "gen"
+kind = "citron"
+gpu = 0
+port = 18080
+model = "{model}"
+draft = "{draft}"
+ctx = 262144
+# Do NOT set reasoning = "off" here: the split router turns thinking off per request
+# (reasoning_effort = "off") on the code route and sends reasoning_effort = "low" on the logic route
+# ([router.split.logic] below; the built-in split default is "high"). Either needs thinking available by default.
+
+[[instances]]
+name = "judge"
+kind = "llama.cpp"
+port = 18084
+devices = ["Vulkan1"]
+model = "{judge_model}"
+ctx = 16384
+kv = "q8_0"
+
+[router]
+listen = "127.0.0.1:18099"
+default_mode = "split"
+verifier_rounds = 2
+
+# Per-request routing (only used when the resolved mode is "split").
+[router.split]
+default_route = "logic"      # no signal either way -> thinking on + speed
+code_weight = 2             # one code signal outweighs one logic word
+logic_weight = 1
+tool_signals = true         # tools / functions / JSON-schema response_format -> code
+# code_patterns / logic_patterns (lists of regexes, case-insensitive) replace the built-in lists;
+# extra_code_patterns / extra_logic_patterns add to them.
+# extra_code_patterns = ["\\btraceback\\b"]
+
+[router.split.logic]
+mode = "speed"
+reasoning = "low"           # sent as reasoning_effort unless the client set its own reasoning (high spent
+                            # 1.1-1.6x the tokens of low on the RSI tasks for no accuracy gain)
+max_tokens = 16384          # used only when the request has no max_tokens (thinking needs room)
+min_max_tokens = 16384      # raise a smaller client max_tokens to this (RSI working by hand needs 6-24K tokens)
+
+[router.split.code]
+mode = "retry_verifier"
+reasoning = "off"
+max_tokens = 8192           # used only when the request has no max_tokens
+min_max_tokens = 0
+
+[[backends]]
+name = "gen"
+url = "http://127.0.0.1:18080"
+role = "speed"
+
+[[backends]]
+name = "judge"
+url = "http://127.0.0.1:18084"
+role = "judge"

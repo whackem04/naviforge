@@ -1,0 +1,35 @@
+name = "2x-split-q4-256k"
+description = "One Citron UD-Q4_K_XL instance split across two cards (layer split) at 256K, with the DFlash2 drafter. Needs the Citron layer-split patch."
+cards = 2
+allowed_ports = [18080, 18099]
+
+# Model files. Defaults are the Qwen4-35B-A3B files the results were measured with; override per run with
+# tbx serve PRESET --var NAME=PATH (or --model / --draft), or env TBX_VAR_<NAME>. {models} = --models DIR,
+# else $TBX_MODELS_DIR, else {lab}/models.
+[vars]
+model = "{models}/unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+draft = "{models}/draft/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+
+[[instances]]
+name = "citron-split"
+kind = "citron"
+gpu = 0
+split_at = 4
+split_gpu = 1
+port = 18080
+model = "{model}"
+draft = "{draft}"
+ctx = 262144
+cache_ram_mib = 2048
+# Qwen4 thinks by default: with a small max_tokens the whole budget can go to reasoning_content and
+# content comes back "" (the router then sets tbx.empty_content). Uncomment for direct answers:
+# reasoning = "off"
+
+[router]
+listen = "127.0.0.1:18099"
+default_mode = "speed"
+
+[[backends]]
+name = "citron-split"
+url = "http://127.0.0.1:18080"
+role = "speed"

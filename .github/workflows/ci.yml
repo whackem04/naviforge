@@ -1,0 +1,33 @@
+name: ci
+on: [push, pull_request]
+# the job only reads the checkout; nothing it runs needs a token that can write to the repository
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30   # a full check takes 2-3 minutes; a hung test should not hold a runner for 6 hours
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      # actions pinned by commit SHA (tag in the comment); verified with git ls-remote against the tag on 2026-12-18.
+      # Node 24 releases: GitHub removed Node 20 from its runners on 2026-09-23 (checkout v4.4.0 and setup-python
+      # v5.6.0 declared node20).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck bubblewrap
+      # test-only packages: the trader eval's coding probes import numpy/pandas in the grading Python, and the
+      # legacy pytest-harness tests need pytest (they skip without it; CI runs them)
+      - run: python -m pip install -r tools/ci-requirements.txt   # pinned versions
+      # Ubuntu 24.04 runners restrict unprivileged user namespaces through AppArmor; bwrap needs them for the
+      # sandbox tests, which must run here, not skip (TBX_REQUIRE_BWRAP makes a missing sandbox a failure).
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: bash tools/check.sh
+        env:
+          TBX_REQUIRE_BWRAP: "1"

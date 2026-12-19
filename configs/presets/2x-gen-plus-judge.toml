@@ -1,0 +1,45 @@
+name = "2x-gen-plus-judge"
+description = "Two RX 7900 XT: card 0 generates (Citron IQ3 256K + DFlash2), card 1 runs a llama.cpp IQ4_XS judge for verifier mode"
+cards = 2
+allowed_ports = [18080, 18099]
+
+# Model files. Defaults are the Qwen4-35B-A3B files the results were measured with; override per run with
+# tbx serve PRESET --var NAME=PATH (or --model / --draft), or env TBX_VAR_<NAME>. {models} = --models DIR,
+# else $TBX_MODELS_DIR, else {lab}/models.
+[vars]
+model = "{models}/iq3/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+draft = "{models}/draft/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+judge_model = "{models}/unsloth/iq4xs-bench/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+
+[[instances]]
+name = "gen"
+kind = "citron"
+gpu = 0
+port = 18080
+model = "{model}"
+draft = "{draft}"
+ctx = 262144
+
+[[instances]]
+name = "judge"
+kind = "llama.cpp"
+port = 18084
+devices = ["Vulkan1"]
+model = "{judge_model}"
+ctx = 16384
+kv = "q8_0"
+
+[router]
+listen = "127.0.0.1:18099"
+default_mode = "verifier"
+verifier_rounds = 2
+
+[[backends]]
+name = "gen"
+url = "http://127.0.0.1:18080"
+role = "speed"
+
+[[backends]]
+name = "judge"
+url = "http://127.0.0.1:18084"
+role = "judge"

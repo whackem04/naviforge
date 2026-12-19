@@ -1,0 +1,7 @@
+# Test-only dependencies for CI (the toolbox itself is stdlib only). The trader eval's coding probes import numpy and
+# pandas in the grading Python; pytest is for the legacy pytest-harness tests (they skip without it). Pinned so a CI
+# run is reproducible; bump together. numpy 2.4.x is the last line with Python 3.11 wheels (2.5 needs 3.12+); all three
+# pins have Python 3.14 wheels (checked 2026-12-18).
+pytest==9.2.0
+numpy==2.4.6
+pandas==3.1.1

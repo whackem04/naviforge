@@ -1,0 +1,249 @@
+{
+ "schema": 1,
+ "generated": "2026-12-14",
+ "source": "Hugging Face tree API (sizes/sha256 verified at generation time)",
+ "notes": [
+  "citron_resident_gib values are measured by Citron upstream on an RX 7900 XTX (benchmark.md); null means estimated by fit.py",
+  "host_table is the per-layer n-gram embedding (PLE) shard; it stays in host RAM (mmap) for both Citron and llama.cpp"
+ ],
+ "models": [
+  {
+   "id": "gsq-rco-iq2_s",
+   "family": "qwen4-35b-a3b",
+   "quant": "GSQ-RCO IQ2_S",
+   "hf_repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "hf_revision": "5ad37d0645bfce69cab202c1077fad1243e25bed",
+   "target": {
+    "path": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+    "bytes": 13386391840,
+    "sha256": "d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11"
+   },
+   "host_table": {
+    "path": "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+    "bytes": 21760487616,
+    "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+   },
+   "host_table_link_as": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00002-of-00002.gguf",
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "gsq-rco-iq3_xxs",
+   "family": "qwen4-35b-a3b",
+   "quant": "GSQ-RCO IQ3_XXS",
+   "hf_repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "hf_revision": "5ad37d0645bfce69cab202c1077fad1243e25bed",
+   "target": {
+    "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "bytes": 15537914144,
+    "sha256": "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033"
+   },
+   "host_table": {
+    "path": "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+    "bytes": 21760487616,
+    "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+   },
+   "host_table_link_as": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+   "backends": [
+    "citron",
+    "llama.cpp"
+   ],
+   "citron_resident_gib": 13.06
+  },
+  {
+   "id": "gsq-rco-iq3_s",
+   "family": "qwen4-35b-a3b",
+   "quant": "GSQ-RCO IQ3_S",
+   "hf_repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "hf_revision": "5ad37d0645bfce69cab202c1077fad1243e25bed",
+   "target": {
+    "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+    "bytes": 16613949728,
+    "sha256": "4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6"
+   },
+   "host_table": {
+    "path": "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+    "bytes": 21760487616,
+    "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+   },
+   "host_table_link_as": "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "gsq-rco-q2_k_xl",
+   "family": "qwen4-35b-a3b",
+   "quant": "GSQ-RCO Q2_K_XL",
+   "hf_repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "hf_revision": "5ad37d0645bfce69cab202c1077fad1243e25bed",
+   "target": {
+    "path": "Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf",
+    "bytes": 14462927136,
+    "sha256": "a8b4b6a39d44fb17547b1fecf2882d59cd9b49de3c2c67ac666c2cbccfc28de8"
+   },
+   "host_table": {
+    "path": "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+    "bytes": 21760487616,
+    "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+   },
+   "host_table_link_as": "Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00002-of-00002.gguf",
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "ud-iq4_xs",
+   "family": "qwen4-35b-a3b",
+   "quant": "UD-IQ4_XS",
+   "hf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "hf_revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "target": {
+    "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+    "bytes": 20516282464,
+    "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"
+   },
+   "host_table": {
+    "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+    "bytes": 11520258240,
+    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+   },
+   "host_table_link_as": null,
+   "backends": [
+    "citron",
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "ud-q4_k_m",
+   "family": "qwen4-35b-a3b",
+   "quant": "UD-Q4_K_M",
+   "hf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "hf_revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "target": {
+    "path": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+    "bytes": 23664328800,
+    "sha256": "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433"
+   },
+   "host_table": {
+    "path": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+    "bytes": 11520258240,
+    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+   },
+   "host_table_link_as": null,
+   "backends": [
+    "citron",
+    "llama.cpp"
+   ],
+   "citron_resident_gib": 21.15
+  },
+  {
+   "id": "ud-q4_k_xl",
+   "family": "qwen4-35b-a3b",
+   "quant": "UD-Q4_K_XL",
+   "hf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "hf_revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "target": {
+    "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "bytes": 24719106144,
+    "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"
+   },
+   "host_table": {
+    "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+    "bytes": 11520258240,
+    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+   },
+   "host_table_link_as": null,
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "ud-q5_k_m",
+   "family": "qwen4-35b-a3b",
+   "quant": "UD-Q5_K_M",
+   "hf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "hf_revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "target": {
+    "path": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf",
+    "bytes": 27017822816,
+    "sha256": "c771c1adb2327a9948a272853e727b2e416a2e8f05b1f2dd4dfc73a9cb05db5d"
+   },
+   "host_table": {
+    "path": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf",
+    "bytes": 15360344256,
+    "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+   },
+   "host_table_link_as": null,
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "ud-q5_k_xl",
+   "family": "qwen4-35b-a3b",
+   "quant": "UD-Q5_K_XL",
+   "hf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "hf_revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "target": {
+    "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf",
+    "bytes": 27838636640,
+    "sha256": "22db74d363c3e30d1c5d6aee2a73cecbf845cb4d072119bafe2b942cd26639a3"
+   },
+   "host_table": {
+    "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf",
+    "bytes": 15360344256,
+    "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+   },
+   "host_table_link_as": null,
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  },
+  {
+   "id": "ud-q6_k",
+   "family": "qwen4-35b-a3b",
+   "quant": "UD-Q6_K",
+   "hf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "hf_revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "target": {
+    "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf",
+    "bytes": 29186981984,
+    "sha256": "7a514ffeccea084e8e3713aac9b63f0df1d14c39b2aa806b845ae2645d4d550a"
+   },
+   "host_table": {
+    "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf",
+    "bytes": 21760487616,
+    "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+   },
+   "host_table_link_as": null,
+   "backends": [
+    "llama.cpp"
+   ],
+   "citron_resident_gib": null
+  }
+ ],
+ "drafters": [
+  {
+   "id": "dflash2-q8_0",
+   "hf_repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+   "source": {
+    "path": "Qwen4-35B-A3B-DFlash2-BF16.gguf",
+    "bytes": 801484032,
+    "sha256": "f06ee2892f8fb7c7124eb8487c1c36a7739dce41fb295cc6e29f3fe4941b7d5b"
+   },
+   "source_revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
+   "prepare": "llama-quantize --tensor-type 'selector_.*=bf16' BF16.gguf Q8_0.gguf q8_0",
+   "citron_arena_gib": 0.292,
+   "llama_vram_gib_est": 0.45
+  }
+ ]
+}

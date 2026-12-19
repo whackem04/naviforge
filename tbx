@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# tbx - RX 7900 XT toolbox entry point (needs python3 >= 3.11, stdlib only)
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+PYTHONPATH="$here" exec python3 -m naviforge.cli "$@"

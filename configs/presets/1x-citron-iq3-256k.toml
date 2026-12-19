@@ -1,0 +1,31 @@
+name = "1x-citron-iq3-256k"
+description = "One RX 7900 XT: Citron, Qwen4-35B-A3B GSQ-RCO-IQ3_XXS, 256K context, DFlash2 drafter (fit: 18.50 GiB of 19.98 on an XT, the measured peak; tbx fit --model gsq-rco-iq3_xxs --ctx 262144)"
+cards = 1
+allowed_ports = [18080, 18099]
+
+# Model files. Defaults are the Qwen4-35B-A3B files the results were measured with; override per run with
+# tbx serve PRESET --var NAME=PATH (or --model / --draft), or env TBX_VAR_<NAME>. {models} = --models DIR,
+# else $TBX_MODELS_DIR, else {lab}/models.
+[vars]
+model = "{models}/iq3/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+draft = "{models}/draft/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+
+[[instances]]
+name = "citron0"
+kind = "citron"
+gpu = 0
+port = 18080
+model = "{model}"
+draft = "{draft}"
+ctx = 262144
+cache_ram_mib = 4096
+
+[router]
+listen = "127.0.0.1:18099"
+default_mode = "speed"
+best_of_n = 4
+
+[[backends]]
+name = "citron0"
+url = "http://127.0.0.1:18080"
+role = "speed"

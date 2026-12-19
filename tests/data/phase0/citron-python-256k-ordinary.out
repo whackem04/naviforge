@@ -1,0 +1,6 @@
+Writing /home/user/lab/citron/src/build/iterate/xt-citron-python-256k-ordinary.txt and /home/user/lab/citron/src/build/iterate/xt-citron-python-256k-ordinary.log
+RX 7900 XTX board VRAM, sampled every 50 ms: 0.026 GiB baseline, 18.181 GiB peak, 18.155 GiB increase, 19.984 GiB total
+prefill 65023 tokens at batch 4096 in 17.645 s (3685.1 tokens/s)
+prompt eval 65024 tokens in 17.651 s (3683.9 tokens/s)
+first token 17.651 s from ready
+decode 177.213 emitted tokens/s after first token

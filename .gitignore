@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+evals/data/
+results/
+*.gguf
+.venv/
+!docs/results/
+# private data: SFT export, private rig profiles, the trader scrub table (never committed)
+private/
+/build/
+*.egg-info/

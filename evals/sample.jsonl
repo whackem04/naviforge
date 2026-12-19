@@ -1,0 +1,6 @@
+{"id":"t-1","prompt":"A 7900 XT has 20 GiB of VRAM. A model needs 13.06 GiB of weights, 2.81 GiB of KV cache and 1.15 GiB of scratch. How many GiB are left? Round to two decimals and end with 'Answer: <number>'.","answer":"2.98","grader":"number"}
+{"id":"t-2","prompt":"What is 17 * 23? End with 'Answer: <number>'.","answer":"391","grader":"number"}
+{"id":"t-3","prompt":"Which is the RDNA3 GPU architecture name used by the RX 7900 XT? A. Navi 21 B. Navi 31 C. Navi 32 D. Navi 48. End with 'Answer: <letter>'.","answer":"B","grader":"choice"}
+{"id":"t-4","prompt":"Write a Python one-liner that returns the sum of squares of a list named xs.","answer":"sum\\(.*\\*\\*\\s*2|sum\\(.*x\\s*\\*\\s*x","grader":"regex"}
+{"id":"t-5","prompt":"A train leaves at 14:05 and arrives at 17:50. How many minutes is the trip? End with 'Answer: <number>'.","answer":"225","grader":"number"}
+{"id":"t-6","prompt":"Name the Linux command that shows free disk space per filesystem in human-readable form.","answer":"df -h","grader":"contains"}

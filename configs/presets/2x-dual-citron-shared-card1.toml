@@ -1,0 +1,50 @@
+name = "2x-dual-citron-shared-card1"
+description = "Two RX 7900 XT, card 1 shared with another GPU service (~2.4 GiB): Citron IQ3_XXS + DFlash2 per card, card 1 limited to 128K. Rig variant of 2x-dual-citron."
+cards = 2
+allowed_ports = [18080, 18099]
+
+# Model files. Defaults are the Qwen4-35B-A3B files the results were measured with; override per run with
+# tbx serve PRESET --var NAME=PATH (or --model / --draft), or env TBX_VAR_<NAME>. {models} = --models DIR,
+# else $TBX_MODELS_DIR, else {lab}/models.
+[vars]
+model = "{models}/iq3/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+draft = "{models}/draft/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+
+# card 0: full 256K window
+[[instances]]
+name = "citron0"
+kind = "citron"
+gpu = 0
+port = 18080
+model = "{model}"
+draft = "{draft}"
+ctx = 262144
+cache_ram_mib = 2048
+
+# card 1: 128K window. if another service keeps memory (~2.4 GiB) on card 1, and Citron IQ3 256K + DFlash2 peaks at
+# 18.50 GiB, so 256K there leaves only ~278 MiB (sysfs peak 20186 of 20464 MiB with a 54K prompt).
+# 128K + DFlash2 leaves ~2 GiB. Use 262144 here only if card 1 has no other GPU service.
+[[instances]]
+name = "citron1"
+kind = "citron"
+gpu = 1
+port = 18081
+model = "{model}"
+draft = "{draft}"
+ctx = 131072
+cache_ram_mib = 2048
+
+[router]
+listen = "127.0.0.1:18099"
+default_mode = "speed"
+best_of_n = 2
+
+[[backends]]
+name = "citron0"
+url = "http://127.0.0.1:18080"
+role = "speed"
+
+[[backends]]
+name = "citron1"
+url = "http://127.0.0.1:18081"
+role = "speed"

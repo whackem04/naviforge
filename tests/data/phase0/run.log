@@ -1,0 +1,29 @@
+[12:32:09 UTC] results -> /home/user/lab/results/phase0-20261216-123209-1083667
+[12:32:10 UTC] building Citron native + shaders (rake compile, CPU)
+[12:32:11 UTC] >>> citron-python-256k-ordinary
+[12:32:36 UTC] <<< citron-python-256k-ordinary rc=0 in 25s
+prompt eval 65024 tokens in 17.651 s (3683.9 tokens/s)
+first token 17.651 s from ready
+decode 177.213 emitted tokens/s after first token
+[12:32:36 UTC] >>> citron-python-256k-dflash
+[12:33:03 UTC] <<< citron-python-256k-dflash rc=0 in 27s
+prompt eval 65024 tokens in 17.123 s (3797.5 tokens/s)
+prompt 65024, first token 17.123 s (3797.5 input tokens/s), 256 emitted, 291.24 emitted tokens/s
+65 rounds, 190/321 accepted, 3.923 emitted tokens/round
+[12:33:03 UTC] >>> citron-llama-python-64k
+[12:33:54 UTC] <<< citron-llama-python-64k rc=0 in 51s
+0.50.463.340 I common_perf_print: prompt eval time =   41604.27 ms / 65024 tokens (    0.64 ms per token,  1562.92 tokens per second)
+0.50.463.341 I common_perf_print:        eval time =    2956.12 ms /   255 runs   (   11.59 ms per token,    86.26 tokens per second)
+[12:33:54 UTC] >>> llamabench-iq4xs-1card
+[12:34:18 UTC] <<< llamabench-iq4xs-1card rc=0 in 24s
+    "avg_ts": 2391.372741,
+    "avg_ts": 2908.973848,
+    "avg_ts": 96.300042,
+[12:34:18 UTC] >>> llamabench-q4kxl-2card-layer
+[12:34:54 UTC] <<< llamabench-q4kxl-2card-layer rc=0 in 36s
+    "avg_ts": 2151.124313,
+    "avg_ts": 2854.730422,
+    "avg_ts": 64.023987,
+card0: baseline 0.026 GiB, peak 18.894 GiB, increase 18.868 GiB
+card1: baseline 0.026 GiB, peak 12.251 GiB, increase 12.225 GiB
+[12:34:54 UTC] done -> /home/user/lab/results/phase0-20261216-123209-1083667 (render: tbx bench table /home/user/lab/results/phase0-20261216-123209-1083667)

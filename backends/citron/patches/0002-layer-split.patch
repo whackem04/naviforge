@@ -1,0 +1,725 @@
+diff --git a/lib/citron/draft_graph.rb b/lib/citron/draft_graph.rb
+index b752ddd..1eea05c 100644
+--- a/lib/citron/draft_graph.rb
++++ b/lib/citron/draft_graph.rb
+@@ -223,7 +223,7 @@ module Citron
+         raise "unsupported draft tensor #{name}: #{t.dims} #{t.type}" unless t.dims==dims && formats.include?(t.type)
+       end
+       core = %w[Q8_0]
+-      check.call('token_embd.weight',[2048,@vocab],%w[BF16 Q5_K Q6_K Q8_0 F16 F32])
++      check.call('token_embd.weight',[2048,@vocab],%w[BF16 Q5_K Q6_K Q8_0 F16 F32 IQ4_NL])
+       check.call('fc.weight',[10240,2048],core)
+       check.call('output.weight',[2048,@vocab],MATRIX_FORMAT.keys)
+       %w[enc.output_norm output_norm].each { |name| check.call(name+'.weight',[2048],%w[F32]) }
+diff --git a/lib/citron/generation.rb b/lib/citron/generation.rb
+index 143e261..5408703 100644
+--- a/lib/citron/generation.rb
++++ b/lib/citron/generation.rb
+@@ -18,6 +18,9 @@ module Citron
+       generate(model, vocab, ids, limit, sampling: sampling, capacity: capacity, draft: draft, langfix: langfix, looped: looped,
+                seed: seed, prefill_batch: prefill_batch, gpu_index: gpu_index, start: start,
+                dflash2_width: dflash2_width, dflash2_confidence: dflash2_confidence, dflash2_adaptive: dflash2_adaptive) do |id|
++        if (dump = ENV['CITRON_DUMP_IDS']) && !dump.empty?
++          File.open(dump, 'a') { |f| f.puts id }   # rx7900-toolbox: token-id dump for split correctness checks
++        end
+         STDOUT.write(Vocab.piece(vocab,id))
+         STDOUT.flush
+       end
+@@ -72,11 +75,36 @@ module Citron
+       sums.sort_by { |_,ms| -ms }.each { |name,ms| warn "%s %-24s %8.3f ms" % [label,name,ms] }
+     end
+ 
++
++    # rx7900-toolbox layer split (WIP): CITRON_SPLIT_AT=k puts groups k.. on CITRON_SPLIT_GPU (default 1).
++    # Strict decimal, like compute.c's env_card_index: Integer('0x1') is 1 but C's atoi read it as 0, so the two
++    # sides could disagree about which card is the second one.
++    def self.env_index(name, default, max = nil)
++      v = ENV[name]
++      return default if v.nil? || v.empty?
++      n = v.match?(/\A[0-9]+\z/) ? Integer(v, 10) : nil
++      raise ArgumentError, "invalid #{name}=#{v.inspect} (a decimal index >= 0)" if n.nil? || (max && n > max)
++      n
++    end
++
++    def self.split_at
++      env_index('CITRON_SPLIT_AT', nil)
++    end
++
++    def self.split_gpu
++      env_index('CITRON_SPLIT_GPU', 1, 1023)
++    end
++
+     def with_groups(groups, gpu_index, active = [], &work)
+       return yield(active) if active.size == groups.size
+       graph = groups.fetch(active.size)
+       previous = [active.last[1], active.last[0].output] unless active.empty?
+-      graph.run(resident: true, previous: previous, gpu_index: gpu_index, readback: active.size+1 == groups.size) do |ctx, arena, device|
++      split = Citron::Generation.split_at
++      on_second = split && active.size >= split
++      boundary = split && active.size == split
++      graph.run(resident: true, previous: previous, gpu_index: on_second ? Citron::Generation.split_gpu : gpu_index,
++                readback: active.size+1 == groups.size, new_device: !!boundary) do |ctx, arena, device|
++        warn "citron split: group #{active.size} on #{device}" if split
+         warn device if active.empty?
+         with_groups(groups, gpu_index, active + [[graph,ctx,arena]], &work)
+       end
+diff --git a/lib/citron/graph.rb b/lib/citron/graph.rb
+index 02dda8e..601fb89 100644
+--- a/lib/citron/graph.rb
++++ b/lib/citron/graph.rb
+@@ -77,9 +77,10 @@ module Citron
+       File.expand_path("../../build/#{dir}/#{name}.spv", __dir__)
+     end
+ 
+-    def run(resident: false, previous: nil, gpu_index: nil, readback: true, last_prompt_lane: nil, lifetime: nil)
++    def run(resident: false, previous: nil, gpu_index: nil, readback: true, last_prompt_lane: nil, lifetime: nil, new_device: false)
+       paths = [decode_shader, attention_shader, 'prepare'].map { |k| shader_path(k) }
+-      Compute.open(arena_bytes, paths.shift, parent: previous&.first, gpu_index: gpu_index, workspace_bytes: workspace_bytes || 0, lifetime: lifetime) do |ctx, arena|
++      # rx7900-toolbox split: the boundary group starts a new device (gpu_index) instead of inheriting the previous group's.
++      Compute.open(arena_bytes, paths.shift, parent: new_device ? nil : previous&.first, gpu_index: gpu_index, workspace_bytes: workspace_bytes || 0, lifetime: lifetime) do |ctx, arena|
+         @ctx = ctx
+         name = Compute.device_name(ctx).to_s
+         masks = workspace_masks if workspace_bytes
+diff --git a/lib/citron/qwen4_verifier.rb b/lib/citron/qwen4_verifier.rb
+index 62eee3f..591022f 100644
+--- a/lib/citron/qwen4_verifier.rb
++++ b/lib/citron/qwen4_verifier.rb
+@@ -1,4 +1,5 @@
+ require_relative 'qwen4_prompt_graph'
++require_relative 'generation'
+ 
+ module Citron
+   # All widths share a single set of weights, KV caches and recurrent state.
+@@ -251,7 +252,11 @@ module Citron
+         else
+           g = groups.fetch(active.size)
+           prev = [active.last[1],active.last[0].output] unless active.empty?
+-          g.run(resident:true,previous:prev,gpu_index:gpu_index,readback:g==groups.last,lifetime:lifetime) do |ctx,arena,name|
++          split = Citron::Generation.split_at
++          on_second = split && active.size >= split
++          boundary = split && active.size == split
++          g.run(resident:true,previous:prev,gpu_index: on_second ? Citron::Generation.split_gpu : gpu_index,readback:g==groups.last,lifetime:lifetime,new_device: !!boundary) do |ctx,arena,name|
++            warn "citron split: group #{active.size} on #{name}" if split
+             bind.call(active+[[g,ctx,arena]],name)
+           end
+         end
+diff --git a/src/compute.c b/src/compute.c
+index 130cce7..63292e9 100644
+--- a/src/compute.c
++++ b/src/compute.c
+@@ -4,6 +4,8 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ #define MAX_TIMESTAMPS 8192
+ #define EXTRA_COMMANDS 23
+@@ -43,12 +45,26 @@ struct Compute {
+     float timestamp_ns;
+     uint32_t timed_dispatches;
+     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
++    struct Compute *root;   /* rx7900-toolbox split: device-owning context of this group */
++    int split_slot;         /* rx7900-toolbox split: 1 if this device is the second card */
+ };
+ 
++static int sema_mode, sema_failed;
++static double split_handoff_us;
++static uint64_t split_handoffs_done;
++static void split_report(void) {
++    if (split_handoffs_done)
++        fprintf(stderr, "citron split: %llu handoffs, %.1f us mean host time per handoff (%s)\n", (unsigned long long)split_handoffs_done,
++                split_handoff_us / (double)split_handoffs_done, sema_mode == 1 && !sema_failed ? "semaphore" : "fence");
++}
++static int split_report_registered;
++static void split_forget(Compute *c);
++
+ void citron_free(Compute *c) {
+     if (!c) return;
+     if (c->device) {
+         vkDeviceWaitIdle(c->device);
++        split_forget(c);   /* rx7900-toolbox split: drop handoffs and per-device split resources first */
+         vkDestroyQueryPool(c->device, c->timers, NULL);
+         vkDestroyCommandPool(c->device, c->commands, NULL);
+         vkDestroyDescriptorPool(c->device, c->descriptors, NULL);
+@@ -222,6 +238,8 @@ int citron_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t le
+     c->bytes = bytes;
+     c->workspace_bytes = workspace_bytes;
+     c->host_table_bytes = host_table_bytes;
++    c->root = parent ? (parent->root ? parent->root : parent) : c;
++    c->split_slot = parent ? c->root->split_slot : 0;
+     if (parent) {
+         c->gpu = gpu = parent->gpu;
+         c->device = parent->device;
+@@ -246,6 +264,17 @@ int citron_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t le
+             }
+         }
+         CHECK(select_gpu(c->instance, gpu_index, &gpu, &props, device_error));
++        {
++            /* rx7900-toolbox split: a root context created on CITRON_SPLIT_GPU (default 1) while CITRON_SPLIT_AT is set is the second card. */
++            const char *sp = getenv("CITRON_SPLIT_AT");
++            int split_gpu = env_card_index("CITRON_SPLIT_GPU", 1);
++            if (sp && *sp && split_gpu == -2) {
++                fprintf(stderr, "citron split: invalid CITRON_SPLIT_GPU (want a card index, decimal 0-1023)\n");
++                rc = VK_ERROR_INITIALIZATION_FAILED;
++                goto fail;
++            }
++            if (sp && *sp && gpu_index == split_gpu) c->split_slot = 1;
++        }
+         c->gpu = gpu;
+         uint32_t n = 0;
+         memcpy(c->name, props.deviceName, sizeof(c->name));
+@@ -290,10 +319,21 @@ int citron_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t le
+             .storageBuffer16BitAccess = cooperative, .pNext = &v12};
+         if (!cooperative) v12.pNext = NULL;
+         v13.pNext = &v11;
+-        const char *extensions[] = {VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME};
++        const char *extensions[4];
++        uint32_t next_count = 0;
++        if (cooperative) extensions[next_count++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
++        {
++            /* rx7900-toolbox split: host-imported shared buffer + exportable timeline semaphore for the cross-card handoff. */
++            const char *sp = getenv("CITRON_SPLIT_AT"), *ss = getenv("CITRON_SPLIT_SEMA");
++            if (sp && *sp && ss && *ss == '1') {
++                extensions[next_count++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
++                extensions[next_count++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
++                v12.timelineSemaphore = VK_TRUE;
++            }
++        }
+         VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+             .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi, .pNext = &v13,
+-            .enabledExtensionCount = cooperative ? 1u : 0u, .ppEnabledExtensionNames = extensions};
++            .enabledExtensionCount = next_count, .ppEnabledExtensionNames = extensions};
+         CHECK(vkCreateDevice(gpu, &di, NULL, &c->device));
+         vkGetDeviceQueue(c->device, family, 0, &c->queue);
+     }
+@@ -662,10 +702,15 @@ int citron_bind_shared_buffer(Compute *dst, uint32_t binding, Compute *src) {
+     return VK_SUCCESS;
+ }
+ 
++static void register_handoff(Compute *dst, Compute *src, uint64_t input, uint64_t output, uint32_t bytes);
+ void citron_link(Compute *dst, Compute *src, uint64_t input, uint64_t output, uint32_t bytes) {
+     memory_barrier(dst->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
++    if (src->device != dst->device) {
++        register_handoff(dst, src, input, output, bytes);
++        return;
++    }
+     VkBuffer source = output >> 32 ? src->workspace : src->local_buffer;
+     VkBuffer target = input >> 32 ? dst->workspace : dst->local_buffer;
+     uint32_t from=(uint32_t)output, to=(uint32_t)input;
+@@ -734,6 +779,459 @@ void citron_local_copies(Compute *c, const VkBufferCopy *copies, uint32_t count)
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+ }
+ 
++// ---- rx7900-toolbox layer split (layer-split, WIP) ----------------------------------
++// Groups before CITRON_SPLIT_AT stay on the first device; the boundary group and later groups live on
++// the device created by the boundary group. Links whose source and destination are on different
++// devices are not recorded as vkCmdCopyBuffer; they are registered per schedule (recording_mode) and
++// replayed on the host between the two queue submissions:
++//   src device buffer -> src host-visible staging (queue submit + fence wait)
++//   memcpy staging -> staging
++//   dst host-visible staging -> dst device buffer (queue submit + fence wait)
++#define SPLIT_MODES (2 + EXTRA_COMMANDS)
++#define MAX_HANDOFFS 16
++typedef struct { Compute *src, *dst; uint64_t src_off, dst_off; uint32_t bytes; int mode; } Handoff;
++// Link offsets use citron's encoding (see citron_link): bit 32 selects the workspace buffer, the low
++// 32 bits are the byte offset inside the selected buffer. Strip the selector explicitly and do the
++// Vulkan copy math in VkDeviceSize instead of relying on (uint32_t) casts.
++static VkDeviceSize link_offset(uint64_t encoded) { return (VkDeviceSize)(encoded & 0xffffffffull); }
++static VkBuffer link_buffer(Compute *c, uint64_t encoded) { return encoded >> 32 ? c->workspace : c->local_buffer; }
++static Handoff handoffs[MAX_HANDOFFS];
++static uint32_t handoff_count;
++static VkBuffer stage_buf[2];
++static VkDeviceMemory stage_mem[2];
++static void *stage_map[2];
++static VkCommandBuffer stage_cmd[2];
++static VkFence stage_fence[2];
++static Compute *stage_owner[2];
++static VkDeviceSize stage_bytes[2];   /* per slot: the two cards may have grown separately */
++
++int citron_same_device(Compute *a, Compute *b) { return a && b && a->device == b->device; }
++
++static uint32_t stage_slot(Compute *c) { return c->root && c->root->split_slot ? 1u : 0u; }
++
++static void destroy_staging_buffer(uint32_t slot) {
++    Compute *root = stage_owner[slot];
++    if (!root || !stage_buf[slot]) return;
++    if (stage_map[slot]) vkUnmapMemory(root->device, stage_mem[slot]);
++    vkDestroyBuffer(root->device, stage_buf[slot], NULL);
++    vkFreeMemory(root->device, stage_mem[slot], NULL);
++    stage_buf[slot] = VK_NULL_HANDLE;
++    stage_mem[slot] = VK_NULL_HANDLE;
++    stage_map[slot] = NULL;
++    stage_bytes[slot] = 0;
++}
++
++/* Release what a failed ensure_staging() created for slot on root's device, so stage_buf[slot] is never left set
++   without a mapped buffer and an owner (the next call would wait on a NULL owner's queue). */
++static void abandon_staging(Compute *root, uint32_t slot) {
++    if (stage_map[slot]) vkUnmapMemory(root->device, stage_mem[slot]);
++    if (stage_buf[slot]) vkDestroyBuffer(root->device, stage_buf[slot], NULL);
++    if (stage_mem[slot]) vkFreeMemory(root->device, stage_mem[slot], NULL);
++    stage_buf[slot] = VK_NULL_HANDLE;
++    stage_mem[slot] = VK_NULL_HANDLE;
++    stage_map[slot] = NULL;
++    stage_bytes[slot] = 0;
++}
++
++static VkResult ensure_staging(Compute *c, VkDeviceSize bytes) {
++    Compute *root = c->root ? c->root : c;
++    uint32_t slot = stage_slot(c);
++    VkResult rc = VK_SUCCESS;
++    if (!(stage_buf[slot] && stage_bytes[slot] >= bytes)) {
++        if (stage_buf[slot]) {
++            // Grow: every staging copy is fence-waited before it returns, but wait for the queue anyway so no
++            // submitted work can still reference the old buffer. The command buffer and fence are kept.
++            if (stage_owner[slot]) vkQueueWaitIdle(stage_owner[slot]->queue);
++            destroy_staging_buffer(slot);
++        }
++        VkDeviceSize size = bytes < ((VkDeviceSize)256 << 20) ? ((VkDeviceSize)256 << 20) : bytes;
++        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
++            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
++        rc = vkCreateBuffer(root->device, &bi, NULL, &stage_buf[slot]);
++        if (rc != VK_SUCCESS) { stage_buf[slot] = VK_NULL_HANDLE; goto fail; }
++        VkMemoryRequirements req;
++        vkGetBufferMemoryRequirements(root->device, stage_buf[slot], &req);
++        VkPhysicalDeviceMemoryProperties mem;
++        vkGetPhysicalDeviceMemoryProperties(root->gpu, &mem);
++        uint32_t i = 0, want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++        while (i < mem.memoryTypeCount && (!(req.memoryTypeBits & (1u << i)) ||
++               (mem.memoryTypes[i].propertyFlags & want) != want ||
++               !(mem.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))) ++i;
++        if (i == mem.memoryTypeCount) {
++            i = 0;
++            while (i < mem.memoryTypeCount && (!(req.memoryTypeBits & (1u << i)) ||
++                   (mem.memoryTypes[i].propertyFlags & want) != want)) ++i;
++        }
++        if (i == mem.memoryTypeCount) { rc = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
++        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = i};
++        rc = vkAllocateMemory(root->device, &ai, NULL, &stage_mem[slot]);
++        if (rc != VK_SUCCESS) { stage_mem[slot] = VK_NULL_HANDLE; goto fail; }
++        rc = vkBindBufferMemory(root->device, stage_buf[slot], stage_mem[slot], 0);
++        if (rc != VK_SUCCESS) goto fail;
++        rc = vkMapMemory(root->device, stage_mem[slot], 0, size, 0, &stage_map[slot]);
++        if (rc != VK_SUCCESS) { stage_map[slot] = NULL; goto fail; }
++        stage_owner[slot] = root;   /* only a complete buffer gets an owner: stage_buf set implies an owner */
++        stage_bytes[slot] = size;
++    }
++    if (!stage_cmd[slot]) {   /* first use, or a previous call failed after the buffer: command buffer + fence */
++        VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++            .commandPool = stage_owner[slot]->commands, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
++        rc = vkAllocateCommandBuffers(stage_owner[slot]->device, &ca, &stage_cmd[slot]);
++        if (rc != VK_SUCCESS) { stage_cmd[slot] = VK_NULL_HANDLE; return rc; }
++    }
++    if (!stage_fence[slot]) {
++        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++        rc = vkCreateFence(stage_owner[slot]->device, &fi, NULL, &stage_fence[slot]);
++        if (rc != VK_SUCCESS) { stage_fence[slot] = VK_NULL_HANDLE; return rc; }
++    }
++    return VK_SUCCESS;
++fail:
++    abandon_staging(root, slot);
++    return rc;
++}
++
++static VkResult stage_copy(Compute *c, int to_staging, uint64_t offset, VkDeviceSize bytes) {
++    uint32_t slot = stage_slot(c);
++    Compute *root = stage_owner[slot];
++    if (!root || !stage_buf[slot] || !stage_cmd[slot] || !stage_fence[slot] || bytes > stage_bytes[slot]) {
++        fprintf(stderr, "citron split: staging copy of %llu bytes refused (slot %u holds %llu)\n",
++                (unsigned long long)bytes, slot, (unsigned long long)stage_bytes[slot]);
++        return VK_ERROR_INITIALIZATION_FAILED;
++    }
++    VkCommandBuffer cmd = stage_cmd[slot];
++    VkBuffer dev = link_buffer(c, offset);
++    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++    VkResult rc = vkBeginCommandBuffer(cmd, &begin);
++    if (rc != VK_SUCCESS) return rc;
++    memory_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
++                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
++    VkBufferCopy copy = {to_staging ? link_offset(offset) : 0, to_staging ? 0 : link_offset(offset), bytes};
++    vkCmdCopyBuffer(cmd, to_staging ? dev : stage_buf[slot], to_staging ? stage_buf[slot] : dev, 1, &copy);
++    memory_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
++                   VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_HOST_READ_BIT);
++    rc = vkEndCommandBuffer(cmd);
++    if (rc != VK_SUCCESS) return rc;
++    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
++    rc = vkQueueSubmit(root->queue, 1, &submit, stage_fence[slot]);
++    if (rc != VK_SUCCESS) return rc;
++    rc = vkWaitForFences(root->device, 1, &stage_fence[slot], VK_TRUE, UINT64_MAX);
++    vkResetFences(root->device, 1, &stage_fence[slot]);
++    vkResetCommandBuffer(cmd, 0);
++    return rc;
++}
++
++static VkResult do_handoff(const Handoff *h) {
++    struct timespec t0, t1;
++    clock_gettime(CLOCK_MONOTONIC, &t0);
++    VkResult rc = ensure_staging(h->src, h->bytes);
++    if (rc == VK_SUCCESS) rc = ensure_staging(h->dst, h->bytes);
++    uint32_t ss = stage_slot(h->src), ds = stage_slot(h->dst);
++    if (rc == VK_SUCCESS && (h->bytes > stage_bytes[ss] || h->bytes > stage_bytes[ds] || !stage_map[ss] || !stage_map[ds]))
++        rc = VK_ERROR_INITIALIZATION_FAILED;   /* ensure_staging guarantees this; never memcpy past a mapping */
++    if (rc == VK_SUCCESS) rc = stage_copy(h->src, 1, h->src_off, h->bytes);
++    if (rc == VK_SUCCESS) memcpy(stage_map[ds], stage_map[ss], h->bytes);
++    if (rc == VK_SUCCESS) rc = stage_copy(h->dst, 0, h->dst_off, h->bytes);
++    clock_gettime(CLOCK_MONOTONIC, &t1);
++    split_handoff_us += (t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) / 1e3;
++    split_handoffs_done++;
++    return rc;
++}
++
++static void register_handoff(Compute *dst, Compute *src, uint64_t input, uint64_t output, uint32_t bytes) {
++    int mode = dst->recording_mode;
++    for (uint32_t i = 0; i < handoff_count; ++i) {
++        Handoff *h = &handoffs[i];
++        if (h->dst == dst && h->src == src && h->mode == mode && h->dst_off == input && h->src_off == output && h->bytes == bytes) return;
++    }
++    if (handoff_count >= MAX_HANDOFFS) { dst->invalid_transfer = 1; return; }
++    handoffs[handoff_count++] = (Handoff){src, dst, output, input, bytes, mode};
++    static int announced = 0;
++    if (!announced) { announced = 1; fprintf(stderr, "citron split: cross-device link registered (dst recording_mode %d, %u bytes)\n", mode, bytes); }
++}
++
++// Called by the boundary group right after creation on the second device.
++void citron_mark_split_root(Compute *c) { c->split_slot = 1; c->root = c; }
++
++
++// ---- rx7900-toolbox split: semaphore handoff (CITRON_SPLIT_SEMA=1) ----------------------------------
++// One host allocation imported by both devices (VK_EXT_external_memory_host) and one timeline
++// semaphore exported from card 0 and imported into card 1 (OPAQUE_FD). Per handoff:
++//   src queue: copy device -> shared host buffer, signal timeline value v      (no host wait)
++//   dst queue: wait timeline value v, copy shared host buffer -> device        (queued before dst segment)
++// Queue order on dst makes the dst segment see the copy. The host never waits between the cards.
++static void *shared_host;
++static size_t shared_bytes;
++static VkBuffer shared_buf[2];
++static VkDeviceMemory shared_mem[2];
++static Compute *slot_root[2];
++static VkSemaphore sema[2];
++static uint64_t sema_value;
++static PFN_vkGetMemoryHostPointerPropertiesEXT pGetHostProps;
++static PFN_vkGetSemaphoreFdKHR pGetSemaphoreFd;
++
++static int sema_checked;
++static int use_sema(void) {
++    if (!sema_checked) { sema_checked = 1; const char *e = getenv("CITRON_SPLIT_SEMA"); sema_mode = e && *e == '1'; }
++    return sema_mode && !sema_failed;
++}
++
++static VkResult shared_bind(Compute *root, uint32_t slot) {
++    if (shared_buf[slot]) return VK_SUCCESS;
++    VkDevice dev = root->device;
++    VkExternalMemoryBufferCreateInfo ext = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
++        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
++    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &ext, .size = shared_bytes,
++        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
++    VkResult rc = vkCreateBuffer(dev, &bi, NULL, &shared_buf[slot]);
++    if (rc != VK_SUCCESS) return rc;
++    VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
++    rc = pGetHostProps(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, shared_host, &hp);
++    if (rc != VK_SUCCESS) return rc;
++    VkMemoryRequirements req;
++    vkGetBufferMemoryRequirements(dev, shared_buf[slot], &req);
++    VkPhysicalDeviceMemoryProperties mem;
++    vkGetPhysicalDeviceMemoryProperties(root->gpu, &mem);
++    uint32_t i = 0, bits = req.memoryTypeBits & hp.memoryTypeBits;
++    while (i < mem.memoryTypeCount && !(bits & (1u << i))) ++i;
++    if (i == mem.memoryTypeCount) return VK_ERROR_FEATURE_NOT_PRESENT;
++    VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, .pHostPointer = shared_host};
++    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp,
++        .allocationSize = shared_bytes, .memoryTypeIndex = i};
++    rc = vkAllocateMemory(dev, &ai, NULL, &shared_mem[slot]);
++    if (rc != VK_SUCCESS) return rc;
++    return vkBindBufferMemory(dev, shared_buf[slot], shared_mem[slot], 0);
++}
++
++static VkResult ensure_sema(const Handoff *h) {
++    Compute *rs = h->src->root ? h->src->root : h->src, *rd = h->dst->root ? h->dst->root : h->dst;
++    uint32_t ss = stage_slot(h->src), ds = stage_slot(h->dst);
++    if (!slot_root[ss]) slot_root[ss] = rs;
++    if (!slot_root[ds]) slot_root[ds] = rd;
++    if (!pGetHostProps) {
++        pGetHostProps = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(rs->device, "vkGetMemoryHostPointerPropertiesEXT");
++        pGetSemaphoreFd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(rs->device, "vkGetSemaphoreFdKHR");
++        if (!pGetHostProps || !pGetSemaphoreFd) return VK_ERROR_EXTENSION_NOT_PRESENT;
++    }
++    if (!shared_host) {
++        size_t align = 4096;
++        for (int k = 0; k < 2; ++k) {
++            VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
++            VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &hp};
++            vkGetPhysicalDeviceProperties2(slot_root[k]->gpu, &p2);
++            if (hp.minImportedHostPointerAlignment > align) align = hp.minImportedHostPointerAlignment;
++        }
++        shared_bytes = 256u << 20;
++        if (posix_memalign(&shared_host, align, shared_bytes)) { shared_host = NULL; return VK_ERROR_OUT_OF_HOST_MEMORY; }
++    }
++    VkResult rc = shared_bind(slot_root[0], 0);
++    if (rc == VK_SUCCESS) rc = shared_bind(slot_root[1], 1);
++    if (rc != VK_SUCCESS) return rc;
++    if (!sema[0]) {
++        VkSemaphoreTypeCreateInfo ti = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
++        VkExportSemaphoreCreateInfo ex = {.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .pNext = &ti,
++            .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT};
++        VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ex};
++        rc = vkCreateSemaphore(slot_root[0]->device, &si, NULL, &sema[0]);
++        if (rc != VK_SUCCESS) return rc;
++        ti.pNext = NULL;
++        si.pNext = &ti;
++        rc = vkCreateSemaphore(slot_root[1]->device, &si, NULL, &sema[1]);
++        if (rc != VK_SUCCESS) return rc;
++        int fd = -1;
++        VkSemaphoreGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = sema[0],
++            .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT};
++        rc = pGetSemaphoreFd(slot_root[0]->device, &gi, &fd);
++        if (rc != VK_SUCCESS) return rc;
++        PFN_vkImportSemaphoreFdKHR import = (PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(slot_root[1]->device, "vkImportSemaphoreFdKHR");
++        if (!import) { close(fd); return VK_ERROR_EXTENSION_NOT_PRESENT; }
++        VkImportSemaphoreFdInfoKHR ii = {.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, .semaphore = sema[1],
++            .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT, .fd = fd};
++        rc = import(slot_root[1]->device, &ii);
++        if (rc != VK_SUCCESS) close(fd);   /* a failed import does not take ownership of the fd */
++        if (rc == VK_SUCCESS) fprintf(stderr, "citron split: semaphore handoff enabled (shared host buffer %zu MiB)\n", shared_bytes >> 20);
++    }
++    // staging command buffers + fences are still used for the copy command buffers themselves
++    if (rc == VK_SUCCESS) rc = ensure_staging(h->src, h->bytes);
++    if (rc == VK_SUCCESS) rc = ensure_staging(h->dst, h->bytes);
++    return rc;
++}
++
++// Ring of copy command buffers + fences per slot, so a submitted copy's command buffer is only reset
++// when the ring wraps around (and then its fence is almost always already signalled).
++#define COPY_RING 16
++static VkCommandBuffer ring_cmd[2][COPY_RING];
++static VkFence ring_fence[2][COPY_RING];
++static int ring_used[2][COPY_RING];
++static uint32_t ring_pos[2];
++
++static VkResult ring_next(Compute *root, uint32_t slot, VkCommandBuffer *cmd, VkFence *fence) {
++    uint32_t k = ring_pos[slot];
++    ring_pos[slot] = (k + 1) % COPY_RING;
++    VkResult rc = VK_SUCCESS;
++    if (!ring_cmd[slot][k]) {
++        VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++            .commandPool = root->commands, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
++        rc = vkAllocateCommandBuffers(root->device, &ca, &ring_cmd[slot][k]);
++        if (rc != VK_SUCCESS) return rc;
++        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++        rc = vkCreateFence(root->device, &fi, NULL, &ring_fence[slot][k]);
++        if (rc != VK_SUCCESS) return rc;
++    } else if (ring_used[slot][k]) {
++        rc = vkWaitForFences(root->device, 1, &ring_fence[slot][k], VK_TRUE, UINT64_MAX);
++        if (rc != VK_SUCCESS) return rc;
++        vkResetFences(root->device, 1, &ring_fence[slot][k]);
++        vkResetCommandBuffer(ring_cmd[slot][k], 0);
++    }
++    ring_used[slot][k] = 1;
++    *cmd = ring_cmd[slot][k];
++    *fence = ring_fence[slot][k];
++    return rc;
++}
++
++static VkResult shared_copy(Compute *c, int to_shared, uint64_t offset, VkDeviceSize bytes, int signal, int wait, uint64_t v) {
++    uint32_t slot = stage_slot(c);
++    Compute *root = stage_owner[slot];
++    if (!root || !shared_buf[slot] || !sema[slot] || bytes > (VkDeviceSize)shared_bytes) {
++        fprintf(stderr, "citron split: shared copy of %llu bytes refused (shared buffer %zu bytes)\n",
++                (unsigned long long)bytes, shared_bytes);
++        return VK_ERROR_INITIALIZATION_FAILED;
++    }
++    VkCommandBuffer cmd;
++    VkFence fence;
++    VkResult rc = ring_next(root, slot, &cmd, &fence);
++    if (rc != VK_SUCCESS) return rc;
++    VkBuffer dev = link_buffer(c, offset);
++    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++    rc = vkBeginCommandBuffer(cmd, &begin);
++    if (rc != VK_SUCCESS) return rc;
++    memory_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
++                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
++    VkBufferCopy copy = {to_shared ? link_offset(offset) : 0, to_shared ? 0 : link_offset(offset), bytes};
++    vkCmdCopyBuffer(cmd, to_shared ? dev : shared_buf[slot], to_shared ? shared_buf[slot] : dev, 1, &copy);
++    memory_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
++                   VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
++    rc = vkEndCommandBuffer(cmd);
++    if (rc != VK_SUCCESS) return rc;
++    VkTimelineSemaphoreSubmitInfo tsi = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
++        .waitSemaphoreValueCount = wait ? 1u : 0u, .pWaitSemaphoreValues = &v,
++        .signalSemaphoreValueCount = signal ? 1u : 0u, .pSignalSemaphoreValues = &v};
++    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
++    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &tsi, .commandBufferCount = 1, .pCommandBuffers = &cmd,
++        .waitSemaphoreCount = wait ? 1u : 0u, .pWaitSemaphores = &sema[slot], .pWaitDstStageMask = &stage,
++        .signalSemaphoreCount = signal ? 1u : 0u, .pSignalSemaphores = &sema[slot]};
++    return vkQueueSubmit(root->queue, 1, &submit, fence);
++}
++
++// Undo whatever ensure_sema managed to set up (shared-buffer imports, semaphores, the host allocation).
++// Used when the semaphore path fails, before falling back to the fence path for good. Waits for both
++// devices first, since earlier semaphore handoffs may still be queued against these objects.
++static void sema_release(void) {
++    for (uint32_t slot = 0; slot < 2; ++slot) {
++        Compute *root = slot_root[slot];
++        if (!root) continue;
++        vkDeviceWaitIdle(root->device);
++        if (shared_buf[slot]) vkDestroyBuffer(root->device, shared_buf[slot], NULL);
++        if (shared_mem[slot]) vkFreeMemory(root->device, shared_mem[slot], NULL);
++        if (sema[slot]) vkDestroySemaphore(root->device, sema[slot], NULL);
++        shared_buf[slot] = VK_NULL_HANDLE;
++        shared_mem[slot] = VK_NULL_HANDLE;
++        sema[slot] = VK_NULL_HANDLE;
++        slot_root[slot] = NULL;
++    }
++    free(shared_host);   /* only after both imports are gone */
++    shared_host = NULL;
++    shared_bytes = 0;
++    sema_value = 0;
++}
++
++static VkResult do_handoff_sema(const Handoff *h) {
++    struct timespec t0, t1;
++    clock_gettime(CLOCK_MONOTONIC, &t0);
++    VkResult rc = ensure_sema(h);
++    if (rc != VK_SUCCESS) {
++        fprintf(stderr, "citron split: semaphore handoff unavailable (VkResult %d), using fence handoff\n", rc);
++        sema_failed = 1;
++        sema_release();
++        return do_handoff(h);
++    }
++    if ((size_t)h->bytes > shared_bytes) {
++        // The shared host buffer is fixed-size; a larger handoff would copy past its end. Use the
++        // fence path for this handoff (its staging buffers grow on demand).
++        static int warned = 0;
++        if (!warned) { warned = 1; fprintf(stderr, "citron split: handoff of %u bytes exceeds the %zu MiB shared buffer, using fence handoff for it\n", h->bytes, shared_bytes >> 20); }
++        return do_handoff(h);
++    }
++    uint64_t v = ++sema_value;
++    rc = shared_copy(h->src, 1, h->src_off, h->bytes, 1, 0, v);
++    if (rc == VK_SUCCESS) rc = shared_copy(h->dst, 0, h->dst_off, h->bytes, 0, 1, v);
++    clock_gettime(CLOCK_MONOTONIC, &t1);
++    split_handoff_us += (t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) / 1e3;
++    split_handoffs_done++;
++    return rc;
++}
++
++// ---- rx7900-toolbox split: teardown --------------------------------------------------------------
++// Called from citron_free after vkDeviceWaitIdle. Any freed group drops the handoffs that reference
++// it; the device-owning group also releases the staging buffer, copy ring, shared-buffer import and
++// timeline semaphore that live on its device, and the shared host allocation once neither card
++// imports it any more. (Not done from atexit: by then the devices may already be destroyed, and
++// destroying children of a destroyed VkDevice is invalid.)
++static void split_forget(Compute *c) {
++    uint32_t keep = 0;
++    for (uint32_t i = 0; i < handoff_count; ++i)
++        if (handoffs[i].src != c && handoffs[i].dst != c) handoffs[keep++] = handoffs[i];
++    handoff_count = keep;
++    for (uint32_t slot = 0; slot < 2; ++slot) {
++        Compute *owner = stage_owner[slot];
++        // The staging buffer, fence and copy ring of a slot belong to owner's device; command buffers come
++        // from owner->commands. Release them when owner itself is freed, or when the device they live on
++        // goes away. Only free command buffers through owner's pool while owner is the group being freed
++        // (its pool is still alive here); otherwise the pool's own destruction releases them.
++        if (owner && (owner == c || (c->owns_device && owner->device == c->device))) {
++            VkDevice dev = owner->device;
++            for (uint32_t k = 0; k < COPY_RING; ++k)
++                if (ring_used[slot][k] && ring_fence[slot][k])
++                    vkWaitForFences(dev, 1, &ring_fence[slot][k], VK_TRUE, UINT64_MAX);
++            destroy_staging_buffer(slot);
++            if (stage_fence[slot]) vkDestroyFence(dev, stage_fence[slot], NULL);
++            if (stage_cmd[slot] && owner == c) vkFreeCommandBuffers(dev, c->commands, 1, &stage_cmd[slot]);
++            stage_fence[slot] = VK_NULL_HANDLE;
++            stage_cmd[slot] = VK_NULL_HANDLE;
++            for (uint32_t k = 0; k < COPY_RING; ++k) {
++                if (ring_fence[slot][k]) vkDestroyFence(dev, ring_fence[slot][k], NULL);
++                if (ring_cmd[slot][k] && owner == c) vkFreeCommandBuffers(dev, c->commands, 1, &ring_cmd[slot][k]);
++                ring_fence[slot][k] = VK_NULL_HANDLE;
++                ring_cmd[slot][k] = VK_NULL_HANDLE;
++                ring_used[slot][k] = 0;
++            }
++            ring_pos[slot] = 0;
++            stage_owner[slot] = NULL;
++        }
++        Compute *sr = slot_root[slot];
++        if (sr && (sr == c || (c->owns_device && sr->device == c->device))) {
++            if (shared_buf[slot]) vkDestroyBuffer(sr->device, shared_buf[slot], NULL);
++            if (shared_mem[slot]) vkFreeMemory(sr->device, shared_mem[slot], NULL);
++            if (sema[slot]) vkDestroySemaphore(sr->device, sema[slot], NULL);
++            shared_buf[slot] = VK_NULL_HANDLE;
++            shared_mem[slot] = VK_NULL_HANDLE;
++            sema[slot] = VK_NULL_HANDLE;
++            slot_root[slot] = NULL;
++        }
++    }
++    if (shared_host && !shared_mem[0] && !shared_mem[1]) {
++        free(shared_host);
++        shared_host = NULL;
++        shared_bytes = 0;
++    }
++    if (!sema[0] && !sema[1]) sema_value = 0;
++}
++
+ // Submit complete device-side schedules in order, with a single host wait for
+ // the result. A speculative round can restore, checkpoint and verify here.
+ static int run_sequence(Compute **groups, uint32_t count, const uint32_t *steps, uint32_t n) {
+@@ -751,9 +1249,44 @@ static int run_sequence(Compute **groups, uint32_t count, const uint32_t *steps,
+             cmds[total++] = cmd;
+         }
+     }
+-    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = total, .pCommandBuffers = cmds};
+-    VkResult rc = vkQueueSubmit(groups[0]->queue, 1, &submit, VK_NULL_HANDLE);
+-    return rc == VK_SUCCESS ? vkQueueWaitIdle(groups[0]->queue) : rc;
++    if (!handoff_count) {
++        VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = total, .pCommandBuffers = cmds};
++        VkResult rc = vkQueueSubmit(groups[0]->queue, 1, &submit, VK_NULL_HANDLE);
++        return rc == VK_SUCCESS ? vkQueueWaitIdle(groups[0]->queue) : rc;
++    }
++    // rx7900-toolbox split: submit each device's segment, then replay that schedule's cross-device links.
++    VkResult rc = VK_SUCCESS;
++    uint32_t base = 0;
++    int deferred = 0;   /* a segment's host wait was skipped; wait for every queue before returning */
++    for (uint32_t s = 0; s < n && rc == VK_SUCCESS; ++s) {
++        uint32_t length = steps[2*s], mode = steps[2*s+1];
++        uint32_t i = 0;
++        while (i < length && rc == VK_SUCCESS) {
++            uint32_t j = i;
++            while (j < length && groups[j]->device == groups[i]->device) ++j;
++            VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = j - i,
++                                   .pCommandBuffers = cmds + base + i};
++            rc = vkQueueSubmit(groups[i]->queue, 1, &submit, VK_NULL_HANDLE);
++            int defer_wait = use_sema() && j < length;   // semaphore orders the handoff; no host wait here
++            deferred |= defer_wait;
++            if (rc == VK_SUCCESS && !defer_wait) rc = vkQueueWaitIdle(groups[i]->queue);
++            if (rc == VK_SUCCESS && j < length) {
++                int sched = (int)mode;
++                for (uint32_t h = 0; h < handoff_count && rc == VK_SUCCESS; ++h)
++                    if (handoffs[h].dst == groups[j] && handoffs[h].mode == sched)
++                        rc = use_sema() ? do_handoff_sema(&handoffs[h]) : do_handoff(&handoffs[h]);
++            }
++            i = j;
++        }
++        base += length;
++    }
++    if (deferred && rc == VK_SUCCESS) {
++        // Segments whose wait was deferred (and the copies queued behind them) must finish before host readback.
++        for (uint32_t i = 0; i < count && rc == VK_SUCCESS; ++i)
++            if (i == 0 || groups[i]->device != groups[i-1]->device) rc = vkQueueWaitIdle(groups[i]->queue);
++        if (!split_report_registered) { split_report_registered = 1; atexit(split_report); }
++    } else if (handoff_count && !split_report_registered) { split_report_registered = 1; atexit(split_report); }
++    return rc;
+ }
+ 
+ int citron_run_chain(Compute **groups, uint32_t count, int mode) {
+@@ -780,3 +1313,4 @@ int citron_run_target(Compute **groups, uint32_t count, int head, uint32_t mode,
+     steps[2*n+1] = mode;
+     return run_sequence(groups,count,steps,n+1);
+ }
++

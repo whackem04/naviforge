@@ -1,0 +1,10 @@
+Writing /home/user/lab/citron/src/build/iterate/xt-citron-python-256k-dflash.txt and /home/user/lab/citron/src/build/iterate/xt-citron-python-256k-dflash.log
+RX 7900 XTX board VRAM, sampled every 50 ms: 3.369 GiB baseline, 18.057 GiB peak, 14.688 GiB increase, 19.984 GiB total
+prefill 65023 tokens at batch 4096 in 17.117 s (3798.7 tokens/s), including 0.015 s drafter injection
+prompt eval 65024 tokens in 17.123 s (3797.5 tokens/s)
+prompt 65024, first token 17.123 s (3797.5 input tokens/s), 256 emitted, 291.24 emitted tokens/s
+adaptive window: 20 shorter, 13 longer than confidence cutoff
+65 rounds, 190/321 accepted, 3.923 emitted tokens/round
+2.567 ms/round inject_and_draft
+10.870 ms/round verify
+0.007 ms/round commit

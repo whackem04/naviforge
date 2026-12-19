@@ -1,0 +1,30 @@
+name = "2x-llamacpp-q4kxl-split"
+description = "Two RX 7900 XT: llama.cpp Vulkan layer split, UD-Q4_K_XL (higher-precision quant, quality mode), 64K context"
+cards = 2
+allowed_ports = [18080, 18099]
+
+# Model files. Defaults are the Qwen4-35B-A3B files the results were measured with; override per run with
+# tbx serve PRESET --var NAME=PATH (or --model / --draft), or env TBX_VAR_<NAME>. {models} = --models DIR,
+# else $TBX_MODELS_DIR, else {lab}/models.
+[vars]
+model = "{models}/unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+[[instances]]
+name = "llama-split"
+kind = "llama.cpp"
+port = 18083
+devices = ["Vulkan0", "Vulkan1"]
+split_mode = "layer"
+tensor_split = "1,1"
+model = "{model}"
+ctx = 65536
+kv = "q8_0"
+
+[router]
+listen = "127.0.0.1:18099"
+default_mode = "quality"
+
+[[backends]]
+name = "llama-split"
+url = "http://127.0.0.1:18083"
+role = "quality"

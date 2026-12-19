@@ -1,0 +1,14 @@
+rx7900-toolbox
+Copyright (c) 2026 rx7900-toolbox contributors
+Licensed under the MIT License (see LICENSE).
+
+This repository does not vendor third-party source. `tbx build` / `install.sh` download and patch:
+
+* Citron - https://github.com/kazuho/citron - MIT License, Copyright (c) Kazuho Oku and contributors.
+  Patches in backends/citron/patches/ are modifications to Citron and are distributed under Citron's MIT License:
+  - 0001-navi31-xt-gre-and-CITRON_GPU.patch: accept RX 7900 XT/GRE in GPU selection; CITRON_GPU=N device selection.
+  - 0002-layer-split.patch: experimental layer split across two GPUs (CITRON_SPLIT_AT / CITRON_SPLIT_GPU), drafter IQ4_NL embedding support.
+* llama.cpp - https://github.com/ggml-org/llama.cpp - MIT License, Copyright (c) 2023-2026 The ggml authors. Citron vendors a llama.cpp copy for its tokenizer/quantizer tools.
+* qwen4-langfix (a Citron dependency) - Apache License 2.0. Its license and notices are kept with it when fetched.
+
+Models are not distributed here; each model has its own license on its model page.
