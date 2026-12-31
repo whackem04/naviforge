@@ -1,5 +1,5 @@
-rx7900-toolbox
-Copyright (c) 2026 rx7900-toolbox contributors
+Navi Forge (https://github.com/whackem04/naviforge)
+Copyright (c) 2026 Navi Forge contributors
 Licensed under the MIT License (see LICENSE).
 
 This repository does not vendor third-party source. `tbx build` / `install.sh` download and patch:

@@ -70,21 +70,28 @@ class SplitConfig:
 
 
 def request_text(body: dict) -> str:
-    """The text of a request's messages, for route classification."""
+    """The text of a request's messages, for route classification.
+
+    Raises ValueError (a 400) when "messages" is present but not a list. A split route reads the messages itself:
+    "messages": true answered 400 "bad request: 'bool' object is not iterable", and a string or an object was read
+    character by character or key by key, classified as an empty request and sent on to a backend."""
     parts = []
     p = body.get("prompt")
     if isinstance(p, str):
         parts.append(p)
     elif isinstance(p, list):
         parts += [x for x in p if isinstance(x, str)]
-    for m in body.get("messages") or []:
+    msgs = body.get("messages")
+    if msgs is not None and not isinstance(msgs, list):
+        raise ValueError("messages must be a list of message objects")
+    for m in msgs or []:
         if not isinstance(m, dict) or m.get("role") == "assistant":
             continue
         c = m.get("content")
         if isinstance(c, str):
             parts.append(c)
-        elif isinstance(c, list):
-            parts += [x.get("text", "") for x in c if isinstance(x, dict)]
+        elif isinstance(c, list):   # only text parts that hold a string (a non-string "text" was a TypeError)
+            parts += [x["text"] for x in c if isinstance(x, dict) and isinstance(x.get("text"), str)]
     return "\n".join(parts)
 
 

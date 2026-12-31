@@ -1,9 +1,10 @@
 # Navi Forge
 
-Navi Forge (repository and package name still `rx7900-toolbox`) is an open-source (MIT) toolbox for running large MoE LLMs
-on **one or two AMD Radeon RX 7900 series** cards (built on 7900 XT; XTX / GRE should work, see *Hardware adaptation*) with
-Vulkan (Mesa RADV) first and ROCm second. It covers detection, fitting a model to the cards, installing and building pinned
-backends, serving behind an OpenAI-compatible router with quality modes, benchmarking and evals.
+Navi Forge (repository and Python package `naviforge`; the default lab directory is still `~/.local/share/rx7900-toolbox`)
+is an open-source (MIT) toolbox for running large MoE LLMs on **one or two AMD Radeon RX 7900 series** cards (built on
+7900 XT; XTX / GRE should work, see *Hardware adaptation*) with Vulkan (Mesa RADV) first and ROCm second. It covers
+detection, fitting a model to the cards, installing and building pinned backends, serving behind an OpenAI-compatible
+router with quality modes, benchmarking and evals.
 
 Status: **0.1.0.** Every tool runs without GPUs (dry-run by default) and is covered by tests. Results so far come from one
 reference rig (2x RX 7900 XT, Ryzen 9 5900X, 30 GiB RAM, PCIe 4.0 x16 on both cards, Ubuntu 26.04, Mesa 26.2.4); see
@@ -22,7 +23,7 @@ reference rig (2x RX 7900 XT, Ryzen 9 5900X, 30 GiB RAM, PCIe 4.0 x16 on both ca
 
 ## Quickstart: one card
 ```sh
-git clone <this repo> navi-forge && cd navi-forge
+git clone https://github.com/whackem04/naviforge && cd naviforge
 ./install.sh                                   # dry run: shows the packages for Ubuntu/Debian, Fedora or Arch
 ./install.sh --apply                           # installs dependencies and builds Citron + llama.cpp Vulkan
 ./tbx doctor                                   # what you have, what is missing

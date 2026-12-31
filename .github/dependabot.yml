@@ -1,0 +1,12 @@
+# Proposes pull requests when the actions that .github/workflows/ci.yml pins by commit SHA get a new release, with the
+# SHA and its version comment updated together; CI then tests the new pin. The pip pins in tools/ci-requirements.txt are
+# not covered: they are bumped together by hand (numpy 2.4.x is the last line with Python 3.11 wheels).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
