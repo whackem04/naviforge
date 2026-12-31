@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from .router_backend import RequestRejected, error_status, message_text, tool_calls_of
+from .router_backend import RequestRejected, error_status, message_text, tool_calls_of, with_failover
 
 if TYPE_CHECKING:   # annotations only; router.py imports this module
     from .router import Router
@@ -32,7 +32,7 @@ def parse_media_type(value: str | None) -> tuple[str, dict]:
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 CORS_ALLOW_HEADERS = "Content-Type, Authorization, X-TBX-Mode, X-TBX-Route, X-TBX-Reasoning"
-CORS_EXPOSE = "X-TBX-Route, X-TBX-Route-Source, X-TBX-Route-Mode, X-TBX-Reasoning"
+CORS_EXPOSE = "X-TBX-Route, X-TBX-Route-Source, X-TBX-Route-Mode, X-TBX-Reasoning, X-TBX-Failover"
 
 
 def normalize_origin(origin: str) -> str | None:
@@ -307,6 +307,9 @@ def make_handler(router: Router):
                 out.setdefault("tbx", {})["split"] = split
                 print(f"[router] split route={split['route']} source={split['source']} mode={mode} "
                       f"reasoning={split['reasoning']} max_tokens={split['max_tokens']}")
+            if tbx_meta.get("failover"):
+                fo = tbx_meta["failover"]
+                print(f"[router] failover: {fo['from']} failed ({fo['reason']}), answered by {tbx_meta.get('backend')}")
             if stream:
                 return self._sse_single(out, hdrs)
             return self._send(200, out, hdrs)
@@ -314,15 +317,22 @@ def make_handler(router: Router):
         def _proxy_stream(self, mode: str, body: dict, extra: dict | None = None):
             """Connect to the backend first, so connect/HTTP errors still get a clean JSON status; once the
             200 and SSE headers are out, a failure is reported as an SSE error event."""
-            b = router.pick(mode, reserve=True)   # counted under the pick lock; released in finally
             deadline = time.monotonic() + router.stream_deadline
+            # socket timeout = idle limit: each read waits at most stream_idle_timeout for the next bytes. The open
+            # raises before any byte goes out, so a backend that refuses or drops it can still fail over; the
+            # backend stays reserved (counted under the pick lock) until the finally below.
+            r, b, failed_over = with_failover(
+                router, mode, lambda b: b.open_stream(self.path, body, timeout=router.stream_idle_timeout), keep=True)
             try:
-                # socket timeout = idle limit: each read waits at most stream_idle_timeout for the next bytes
-                r = b.open_stream(self.path, body, timeout=router.stream_idle_timeout)   # raises before any byte goes out
+                if failed_over:
+                    print(f"[router] failover: {failed_over['from']} failed ({failed_over['reason']}), streaming from {b.name}")
                 with r:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-Accel-Buffering", "no")   # nginx would otherwise hold the stream back
+                    if failed_over:
+                        self.send_header("X-TBX-Failover", failed_over["from"])
                     for k, v in (extra or {}).items():
                         self.send_header(k, str(v))
                     self.end_headers()
@@ -356,6 +366,7 @@ def make_handler(router: Router):
             chunk = sse_chunk(out)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("X-Accel-Buffering", "no")
             for k_, v_ in (extra or {}).items():
                 self.send_header(k_, str(v_))
             self.end_headers()

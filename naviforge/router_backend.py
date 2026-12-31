@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import http.client
 import json
 import math
 import os
@@ -38,8 +39,8 @@ class UpstreamError(RuntimeError):
 def error_status(e: BaseException) -> tuple[int, str]:
     """Map an exception from request handling to (HTTP status, message).
 
-    400 bad input; RequestRejected carries its own status; 502 upstream HTTP error or unreachable backend;
-    503 no healthy backend; 504 upstream timeout; 500 anything else (a router bug)."""
+    400 bad input; RequestRejected carries its own status; 502 upstream HTTP error, unreachable backend or a
+    connection the backend dropped; 503 no healthy backend; 504 upstream timeout; 500 anything else (a router bug)."""
     import socket
     if isinstance(e, RequestRejected):
         return e.status, str(e)
@@ -55,6 +56,10 @@ def error_status(e: BaseException) -> tuple[int, str]:
         return 504, "backend timed out"
     if isinstance(e, urllib.error.URLError):
         return 502, f"backend unreachable: {e.reason}"
+    if isinstance(e, (ConnectionError, http.client.HTTPException)):
+        # urllib only wraps errors raised while sending; a backend that closes the connection before or during
+        # its reply (crashed, restarted) raises RemoteDisconnected / IncompleteRead / ConnectionResetError as is
+        return 502, f"backend connection failed: {type(e).__name__}: {e}"
     if isinstance(e, NoBackend):
         return 503, str(e)
     if isinstance(e, DeadlineExceeded):
@@ -85,6 +90,52 @@ def setting(r: dict, key: str, default, lo: int | None = None):
     return val
 
 
+# a backend that dropped or refused the connection produced nothing: the request can go to another backend
+FAILOVER_ERRORS = (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                   http.client.IncompleteRead)
+
+
+def failover_reason(e: BaseException) -> str | None:
+    """Why a failed backend call may run again on another backend, or None when it must not. Only failures that
+    gave the client nothing and say nothing against the request: the connection was refused or dropped before a
+    complete reply (the backend crashed or restarted), or the backend answered 503 (still loading, or overloaded).
+    Timeouts (the time budget may be spent), other HTTP errors and malformed replies are not retried."""
+    if isinstance(e, urllib.error.HTTPError):
+        return "HTTP 503" if e.code == 503 else None
+    reason = e.reason if isinstance(e, urllib.error.URLError) else e
+    return type(reason).__name__ if isinstance(reason, FAILOVER_ERRORS) else None
+
+
+def with_failover(router, role: str, call, keep: bool = False):
+    """call(backend) on router.pick(role), the backend reserved while it runs. If it fails in a way failover_reason
+    accepts and router.failover is on, the call runs once more on another healthy backend (pick's fallback order,
+    without the one that failed). Returns (result, backend, None or {"from": name, "reason": ...}). keep=True
+    leaves the backend reserved for the caller to release (a stream still being read)."""
+    tried, first_err, info = set(), None, None
+    while True:
+        try:
+            b = router.pick(role, exclude=tried, reserve=True)
+        except NoBackend:
+            if first_err is None:
+                raise
+            raise first_err from None   # no second backend: the client gets the first failure, not "no backend"
+        try:
+            out = call(b)
+        except BaseException as e:
+            b.release()
+            why = failover_reason(e) if router.failover and not tried and isinstance(e, Exception) else None
+            if why is None:
+                raise
+            with b.lock:
+                b.failovers += 1
+            tried.add(b.name)
+            first_err, info = e, {"from": b.name, "reason": why}
+            continue
+        if not keep:
+            b.release()
+        return out, b, info
+
+
 class RequestRejected(Exception):
     """A client error with an HTTP status (400 bad request, 403 forbidden, 413, 415, 503)."""
 
@@ -100,6 +151,7 @@ class Backend:
         self.api_key_env, self.health_path = api_key_env, health_path
         self.healthy = False
         self.inflight = 0
+        self.failovers = 0         # requests this backend failed that went on to another backend
         self.last_busy_end = 0.0   # when the last request finished
         self.health_grace = 10.0   # s after a request during which a failed /health is treated as "still busy"
         self.requests_total: dict[str, int] = {}

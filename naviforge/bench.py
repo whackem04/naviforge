@@ -85,14 +85,15 @@ HEADER = ["| label | backend | gpus | quant | ctx | prompt | PP tok/s | TG tok/s
           "|---|---|---|---|---:|---|---:|---:|---:|---:|"]
 STEP_ORDER = ["citron-python-256k-ordinary", "citron-python-256k-dflash", "citron-english-256k-ordinary",
               "citron-english-256k-dflash", "citron-python-64k-dflash", "citron-llama-python-64k",
-              "llamabench-iq4xs-1card", "llamabench-q4kxl-2card-layer"]
+              "llamabench-iq4xs-1card", "llamabench-q4kxl-2card-layer", "llamabench-q4kxl-2card-layer-ub1024",
+              "llamabench-q4kxl-2card-layer-ub2048", "llamaserver-q4kxl-2card-layer-mtp"]
 
 
 def _step_meta(label: str) -> dict:
     """backend, gpus, quant, ctx and prompt of a phase0 step, from its name."""
     m = {"backend": "-", "gpus": "-", "quant": "-", "ctx": "-", "prompt": "-"}
-    if label.startswith("llamabench"):
-        m["backend"] = "llama-bench"
+    if label.startswith(("llamabench", "llamaserver")):
+        m["backend"] = "llama-bench" if label.startswith("llamabench") else "llama-server"
         m["gpus"] = "2 (layer split)" if "2card" in label else "1"
         m["quant"] = "IQ4_XS" if "iq4xs" in label else ("Q4_K_XL" if "q4kxl" in label else "-")
         return m
@@ -181,6 +182,9 @@ def parse_llamabench_out(label: str, text: str) -> list[dict]:
             kind, prompt = "tg", f"tg{n_gen}"
         else:
             kind, prompt = "pg", f"pp{n_prompt}+tg{n_gen}"
+        ub = r.get("n_ubatch")
+        if isinstance(ub, int) and ub != 512:   # a -ub sweep: the rows differ only in the micro-batch size
+            prompt += f" ub{ub}"
         meta = _step_meta(label)
         model_type = str(r.get("model_type") or "")
         if meta["quant"] == "-" and model_type:
@@ -190,6 +194,45 @@ def parse_llamabench_out(label: str, text: str) -> list[dict]:
                      "tg_tok_s": r.get("avg_ts") if kind in ("tg", "pg") else None,
                      "tokens_per_round": None, "peak_vram_gib": None})
     return rows
+
+
+def parse_spec_ab_out(label: str, text: str) -> list[dict]:
+    """Rows from bench/spec_ab.py's summary (its last JSON line): plain and speculative decoding per prompt size.
+    tokens/round is accepted drafts per verification round plus one; it stays empty when nothing was drafted."""
+    summary = None
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                summary = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(summary, dict) and isinstance(summary.get("configs"), dict):
+                break
+            summary = None
+    if summary is None:
+        return []
+    rows = []
+    for name, entries in summary["configs"].items():
+        for e in entries if isinstance(entries, list) else []:
+            if not isinstance(e, dict) or "error" in e:
+                continue
+            meta = _step_meta(label)
+            meta.update(backend="llama-server " + (f"spec {summary.get('spec', '?')}" if name == "spec" else "plain"),
+                        ctx=str(summary.get("ctx", "-")))
+            rows.append({"label": label, **meta, "prompt": f"chat {e.get('prompt_tokens', '?')} tok",
+                         "pp_tok_s": e.get("pp_tok_s"), "tg_tok_s": e.get("tg_tok_s"),
+                         "tokens_per_round": e.get("tokens_per_round"), "peak_vram_gib": None})
+    return rows
+
+
+def _parse_step(label: str, text: str) -> list[dict]:
+    """Table rows of one phase0 step output, by the kind of step its name says it is."""
+    if label.startswith("llamabench"):
+        return parse_llamabench_out(label, text)
+    if label.startswith("llamaserver"):
+        return parse_spec_ab_out(label, text)
+    return parse_citron_out(label, text)
 
 
 _STEP_LINE = re.compile(
@@ -355,9 +398,7 @@ def collect_rows(results_dir: str) -> list[dict]:
         label = p.stem
         if label in seen or label == "rake-compile":
             continue
-        text = p.read_text(errors="replace")
-        got = parse_llamabench_out(label, text) if label.startswith("llamabench") else parse_citron_out(label, text)
-        rows += got
+        rows += _parse_step(label, p.read_text(errors="replace"))
     peaks = _vram_peaks(d)
     tpeaks = _temp_peaks(d)
     for r in rows:
@@ -410,8 +451,7 @@ def summarize(results_dir: str) -> list[Path]:
         label = p.stem
         if label == "rake-compile":
             continue
-        text = p.read_text(errors="replace")
-        rows = parse_llamabench_out(label, text) if label.startswith("llamabench") else parse_citron_out(label, text)
+        rows = _parse_step(label, p.read_text(errors="replace"))
         if not rows:
             continue
         for r in rows:
