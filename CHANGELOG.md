@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Round 21 review fixes (2026-12-31)
+#### Added
+- `SECURITY.md`: report vulnerabilities through GitHub private vulnerability reporting, with what is in scope.
+- `.github/dependabot.yml`: weekly pull requests when the SHA-pinned actions in CI get a new release. The pip pins in
+  `tools/ci-requirements.txt` stay manual (numpy 2.4.x is the last line with Python 3.11 wheels).
+- `pyproject.toml`: project URLs (homepage, issues, changelog).
+#### Changed
+- The docs name the published repository: README clones `https://github.com/whackem04/naviforge` (it said
+  `git clone <this repo>`) and no longer says the repository is still named `rx7900-toolbox`; NOTICE names the same
+  copyright holder as LICENSE (Navi Forge contributors).
+#### Fixed
+- Router, split mode: a `messages` field that is not a list now gets 400 "messages must be a list of message
+  objects". `true` or `5` got Python's own error text ("'bool' object is not iterable"), and a string or an object
+  was read character by character or key by key, classified as an empty request and sent on to a backend. A content
+  part whose `text` is not a string is skipped for route classification instead of a TypeError. Repro r47.
+
+## [0.1.0] - 2026-12-19
+
+Initial public release.
+
 ### Round 20 review fixes (2026-12-19)
 #### Changed
 - Clarity, no change in behaviour: `Backend._request` builds the POST for both `post` and `open_stream` (the
