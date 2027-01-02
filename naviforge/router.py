@@ -53,8 +53,8 @@ from .grading import extract_answer, extract_code, normalise, strip_think  # noq
 from .router_backend import (  # noqa: F401 - re-exported: naviforge.router stays the public module
     Backend, CONTINUE_NUDGE, DeadlineExceeded, FINAL_NUDGE, JUDGE_QUESTION_CHARS, JUDGE_QUESTION_HEAD,
     MAX_TESTS, MAX_TESTS_CHARS, MODES, NoBackend, REASONING_NOTE, RequestRejected,
-    UpstreamError, _FENCE_LINE, _call_timeout, add_usage, annotate_reasoning, error_status, judge_question,
-    majority, merge_continuation, message_text, reasoning_only, setting, tool_calls_of,
+    UpstreamError, _FENCE_LINE, _call_timeout, add_usage, annotate_reasoning, error_status, failover_reason,
+    judge_question, majority, merge_continuation, message_text, reasoning_only, setting, tool_calls_of, with_failover,
 )
 from .router_split import (  # noqa: F401 - re-exported: naviforge.router stays the public module
     DEFAULT_CODE_PATTERNS, DEFAULT_LOGIC_PATTERNS, ROUTES, SPLIT_DEFAULTS, SplitConfig, _F3,
@@ -82,6 +82,9 @@ class Router:
         self.retry_factor = setting(r, "retry_factor", 1.0)
         self.retry_final_tokens = setting(r, "retry_final_tokens", 256, lo=1)
         self.health_interval = setting(r, "health_interval", 5)
+        self.failover = r.get("failover", True)   # speed/quality: one more try elsewhere (with_failover)
+        if not isinstance(self.failover, bool):
+            raise ValueError(f"router.failover must be true or false, got {self.failover!r}")
         # security settings (see module docstring); all default to the safe side
         self.allow_code_exec = bool(r.get("allow_code_exec", False))
         self.allow_unsandboxed = bool(r.get("allow_unsandboxed", False))
@@ -335,6 +338,9 @@ class Router:
             with b.lock:
                 inf = b.inflight
             lines.append(f'naviforge_router_backend_inflight{{backend="{esc(b.name)}"}} {inf}')
+        lines += ["# HELP naviforge_router_failovers_total Requests a backend failed that were sent to another backend.",
+                  "# TYPE naviforge_router_failovers_total counter"]
+        lines += [f'naviforge_router_failovers_total{{backend="{esc(b.name)}"}} {b.failovers}' for b in self.backends]
         lines += [
             "# HELP naviforge_router_backend_requests_total Total backend requests by backend name and status.",
             "# TYPE naviforge_router_backend_requests_total counter",
@@ -368,9 +374,9 @@ class Router:
     # modes
     def complete(self, path: str, body: dict, mode: str) -> dict:
         if mode in ("speed", "quality"):
-            with self.use(mode) as b:
-                out = b.post(path, body, reserved=True)
-            out.setdefault("tbx", {})["backend"] = b.name
+            out, b, failed_over = with_failover(self, mode, lambda b: b.post(path, body, reserved=True))
+            meta = {"backend": b.name, **({"failover": failed_over} if failed_over else {})}
+            out["tbx"] = {**out["tbx"], **meta} if isinstance(out.get("tbx"), dict) else meta
             return annotate_reasoning(out)
         if mode == "best_of_n":
             return self._best_of_n(path, body)

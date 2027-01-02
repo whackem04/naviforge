@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### Comparison follow-ups (2026-12-31)
+From a comparison with other local LLM routers and AMD GPU toolboxes.
+#### Added
+- Preset keys for llama.cpp instances: `spec` (`--spec-type`, one type or a list; `draft-mtp` runs the model's own
+  MTP layers without a drafter file), `spec_draft_max`, `spec_draft_p_min`, `batch` and `ubatch` (`-b` / `-ub`).
+  `tbx serve` checks them (types known to the pinned llama.cpp, drafter-based types need `draft`, ranges,
+  `ubatch <= batch`) and refuses them on Citron instances. `tbx fit --ubatch N` scales the llama.cpp compute-buffer
+  estimate with it.
+- `bench/spec_ab.py`: starts llama-server twice on a free loopback port, without and with `--spec-type`, sends the
+  same greedy requests at two prompt lengths, and prints decode tok/s, draft acceptance, tokens per decode round and
+  whether speculation was active at all (a GGUF without MTP layers runs without it). The servers are stopped on exit,
+  SIGTERM and Ctrl-C.
+- `bench/phase0-run.sh`, two-card runs: a llama-bench `-ub 1024` / `-ub 2048` prefill sweep and the MTP A/B on the
+  UD-Q4_K_XL layer split, each skipped (with a message) when a card lacks the free VRAM. `tbx bench table` shows the
+  ubatch in the prompt column and the A/B rows with their tokens per round.
+- Router failover for speed and quality, streamed or not: a backend that refuses or drops the connection before its
+  reply is complete, or answers 503, gets the request retried once on another healthy backend. The reply carries
+  `tbx.failover` (header `X-TBX-Failover` on a stream, readable by allowed browser origins) and `/metrics` has
+  `naviforge_router_failovers_total`. `failover = false` in `[router]` turns it off.
+- Streamed replies send `X-Accel-Buffering: no`, so an nginx reverse proxy passes tokens through as they arrive.
+#### Fixed
+- Router: a backend that closed the connection without a reply (crashed or restarted mid-request) got the client a
+  500 "router error: RemoteDisconnected", the status for a router bug. urllib wraps only errors raised while sending,
+  so RemoteDisconnected, IncompleteRead and ConnectionResetError from the reply arrived unwrapped. They are now 502
+  "backend connection failed". Repro r48.
+
 ### Round 21 review fixes (2026-12-31)
 #### Added
 - `SECURITY.md`: report vulnerabilities through GitHub private vulnerability reporting, with what is in scope.

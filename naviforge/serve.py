@@ -79,6 +79,16 @@ def backend_cmd(inst: dict, lab: str, variables: dict | None = None) -> tuple[li
         cmd += ["-ctk", kv, "-ctv", kv]
         if inst.get("draft"):
             cmd += ["-md", expand(inst["draft"], lab), "-ngld", "99"]
+        if inst.get("spec"):   # speculative decoding types, e.g. draft-mtp (see LLAMA_SPEC_TYPES)
+            cmd += ["--spec-type", ",".join(_spec_types(inst["spec"]))]
+        if "spec_draft_max" in inst:
+            cmd += ["--spec-draft-n-max", str(inst["spec_draft_max"])]
+        if "spec_draft_p_min" in inst:
+            cmd += ["--spec-draft-p-min", f"{float(inst['spec_draft_p_min']):g}"]
+        if "batch" in inst:
+            cmd += ["-b", str(inst["batch"])]
+        if "ubatch" in inst:
+            cmd += ["-ub", str(inst["ubatch"])]
         cmd += [str(x) for x in inst.get("extra_args", [])]
     else:
         raise ValueError(f"unknown backend kind {kind}")
@@ -86,6 +96,55 @@ def backend_cmd(inst: dict, lab: str, variables: dict | None = None) -> tuple[li
 
 
 KINDS = ("citron", "llama.cpp")
+# --spec-type values of the pinned llama.cpp (common/speculative.cpp at b13023). draft-mtp drafts with the model's
+# own MTP heads; the other draft-* types need a drafter file (draft = ...).
+LLAMA_SPEC_TYPES = ("none", "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dspark", "draft-dflash2",
+                    "draft-lilicorr", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache")
+LLAMA_DEFAULT_BATCH = 2048   # llama.cpp's -b default; -ub (512 by default) larger than -b is cut down to it
+LLAMA_ONLY_KEYS = ("spec", "spec_draft_max", "spec_draft_p_min", "batch", "ubatch")
+
+
+def _spec_types(spec) -> list[str]:
+    """spec as a list of type names: a list, or one string (comma-separated, as --spec-type takes it)."""
+    return [t.strip() for t in spec.split(",")] if isinstance(spec, str) else list(spec)
+
+
+def llama_option_errors(inst: dict) -> list[str]:
+    """Checks for the llama.cpp-only instance keys: speculative decoding (spec, spec_draft_max, spec_draft_p_min)
+    and the prompt batch sizes (batch, ubatch), so a typo is refused here, not by a backend that exits later."""
+    name, errs = inst.get("name"), []
+    given = [k for k in LLAMA_ONLY_KEYS if k in inst]
+    if inst.get("kind") != "llama.cpp":
+        return [f"{name}: {', '.join(given)} {'only applies' if len(given) == 1 else 'only apply'} to llama.cpp instances"] if given else []
+    spec = inst.get("spec")
+    if spec is not None:
+        types = _spec_types(spec) if isinstance(spec, (str, list)) else None
+        if not types or not all(isinstance(t, str) for t in types):
+            errs.append(f"{name}: spec must be a speculative decoding type or a list of them, got {spec!r}")
+        else:
+            bad = [t for t in types if t not in LLAMA_SPEC_TYPES]
+            if bad:
+                errs.append(f"{name}: unknown spec {', '.join(map(repr, bad))} (llama.cpp knows {', '.join(LLAMA_SPEC_TYPES)})")
+            needs = [t for t in types if t in LLAMA_SPEC_TYPES and t.startswith("draft-") and t != "draft-mtp"]
+            if needs and not inst.get("draft"):
+                errs.append(f"{name}: spec {needs[0]!r} needs a drafter file (draft = ...); draft-mtp uses the "
+                            "model's own MTP heads")
+    if ("spec_draft_max" in inst or "spec_draft_p_min" in inst) and not (spec or inst.get("draft")):
+        errs.append(f"{name}: spec_draft_max and spec_draft_p_min only apply with spec or draft")
+    n = inst.get("spec_draft_max")
+    if n is not None and (type(n) is not int or not 1 <= n <= 64):
+        errs.append(f"{name}: spec_draft_max must be an integer from 1 to 64, got {n!r}")
+    p = inst.get("spec_draft_p_min")
+    if p is not None and (type(p) not in (int, float) or not 0 <= p <= 1):
+        errs.append(f"{name}: spec_draft_p_min must be a number from 0 to 1, got {p!r}")
+    for k in ("batch", "ubatch"):
+        v = inst.get(k)
+        if v is not None and (type(v) is not int or not 1 <= v <= 1 << 20):
+            errs.append(f"{name}: {k} must be an integer from 1 to {1 << 20}, got {v!r}")
+    b, ub = inst.get("batch", LLAMA_DEFAULT_BATCH), inst.get("ubatch")
+    if type(b) is int and type(ub) is int and ub > b:
+        errs.append(f"{name}: ubatch {ub} is larger than batch {b} (llama.cpp would cut it to {b}); set batch >= ubatch")
+    return errs
 
 
 def ports_in_use(preset: dict, timeout: float = 0.5) -> list[str]:
@@ -133,6 +192,7 @@ def validate(preset: dict) -> list[str]:
         names[key] = inst["name"]
         if inst["kind"] not in KINDS:
             errs.append(f"{inst['name']}: unknown kind {inst['kind']!r} (choose from {KINDS})")
+        errs += llama_option_errors(inst)
         try:
             p = int(inst["port"])
         except (TypeError, ValueError):

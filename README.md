@@ -82,6 +82,16 @@ also attached to each llama.cpp release on GitHub.
 `{judge_model}`, `{models}`, `{lab}`): override them with `--model`, `--draft`, `--models DIR` or `--var NAME=VALUE`;
 `tbx serve` refuses a preset with unresolved placeholders, missing keys, unknown backend kinds, an invalid router split, or repeated instance or backend names (instance names must also differ once reduced to `[A-Za-z0-9._-]`, the form used for log file names). With `--run` it also refuses to start when an instance or router port is already in use (another `tbx serve`, say), before anything is started.
 
+llama.cpp instances take five more keys (refused on Citron instances): `spec`, the speculative decoding type(s) for
+`--spec-type` (`"draft-mtp"` uses the model's own multi-token-prediction layers and needs no drafter file, the other
+`draft-*` types need `draft`, `ngram-*` types need nothing; a list combines them), `spec_draft_max` (1-64, llama.cpp
+default 3) and `spec_draft_p_min` (0-1), and `batch` / `ubatch` for `-b` / `-ub` (llama.cpp defaults 2048 / 512;
+`ubatch` may not exceed `batch`). A GGUF converted without the MTP layers makes llama-server log `failed to create MTP
+context` and run without speculation, so measure before relying on it: `bench/spec_ab.py` starts llama-server without
+and with `--spec-type` and reports decode tok/s, draft acceptance and whether speculation was active, and
+`bench/phase0-run.sh` runs it and a `-ub 1024` / `-ub 2048` llama-bench sweep on two cards when they have the VRAM.
+`tbx fit --ubatch N` scales the llama.cpp compute-buffer estimate with the ubatch.
+
 | preset | what it runs |
 |---|---|
 | `1x-citron-iq3-256k` | one card: Citron IQ3_XXS, 256K, DFlash2 drafter |
@@ -95,8 +105,14 @@ also attached to each llama.cpp release on GitHub.
 
 ## Router modes
 Pick per request with `"tbx_mode": "..."`, header `X-TBX-Mode`, or model name `tbx-<mode>`.
-* **speed**: least-loaded healthy speed backend; streaming is passed through.
+* **speed**: least-loaded healthy speed backend; streaming is passed through (with `X-Accel-Buffering: no`, so an nginx
+  in front does not hold tokens back).
 * **quality**: a backend with role `quality` (falls back to speed).
+* Failover (speed and quality, streamed or not): when the chosen backend refuses or drops the connection before
+  its reply is complete, or answers 503 (still loading, overloaded), the request runs once more on another healthy
+  backend, with its own timeout. The reply says so in `tbx.failover` (`{"from": ..., "reason": ...}`; a stream: header
+  `X-TBX-Failover`) and `/metrics` counts `naviforge_router_failovers_total` per failed backend. Timeouts, other HTTP
+  errors and a stream that fails after its first byte are not retried. `failover = false` in `[router]` turns it off.
 * **best_of_n**: N samples (different seeds, temperature >= 0.6) spread over backends, majority vote on the extracted final answer
   (`\boxed{}`, "Answer:", last number). The response carries `tbx.votes`.
 * **verifier**: generate, then a judge backend returns `VERDICT: PASS/FAIL`; on FAIL the critique is fed back (up to `verifier_rounds`).
@@ -393,7 +409,7 @@ numpy and pandas in the test interpreter, and the tests of the older pytest grad
 ## Layout
 `naviforge/` Python package (with a `toolbox/` compatibility shim; cli, doctor, fit, kvcache, gguf, install, build, paths, rig, serve, router, sandbox, grading, mathgrade,
 bench, evalh, trycmd, tune, timeguard, thermal) · `configs/presets/`, `configs/rigs/` · `backends/citron/patches/` ·
-`bench/` (phase0-run.sh, ext_evals.sh, eval_hard.py, eval_modes.py) · `evals/` · `docs/results/` · `tests/` · `tools/`
+`bench/` (phase0-run.sh, spec_ab.py, ext_evals.sh, eval_hard.py, eval_modes.py) · `evals/` · `docs/results/` · `tests/` · `tools/`
 
 ## Upstreams and licenses
 Navi Forge: MIT. Citron (kazuho/citron): MIT. llama.cpp/ggml: MIT. Model weights keep their own licenses and are downloaded, never

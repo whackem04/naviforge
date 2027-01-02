@@ -19,6 +19,10 @@ tensor_split = "1,1"
 model = "{model}"
 ctx = 65536
 kv = "q8_0"
+# Not measured on the reference rig yet; bench/phase0-run.sh runs both A/B checks on two cards:
+# spec = "draft-mtp"   # the model's own MTP layers; a GGUF without them logs "failed to create MTP context"
+# spec_draft_max = 2
+# ubatch = 1024        # larger prefill batches, ~0.6 GiB more compute buffer per card (tbx fit --ubatch 1024)
 
 [router]
 listen = "127.0.0.1:18099"

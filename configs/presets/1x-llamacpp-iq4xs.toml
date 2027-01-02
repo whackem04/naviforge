@@ -17,6 +17,7 @@ devices = ["Vulkan0"]
 model = "{model}"
 ctx = 32768
 kv = "q8_0"
+# spec = "draft-mtp"   # not measured: the MTP context needs VRAM this preset may not have (peak 19,111 of 20,464 MiB)
 
 [router]
 listen = "127.0.0.1:18099"

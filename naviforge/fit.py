@@ -25,6 +25,7 @@ CITRON_WIDE_PREFILL_EXTRA = 0.10       # prefill batch 4096 vs 512 (upstream not
 CITRON_NONRESIDENT_EST = 1.15          # file bytes not uploaded (token embedding etc.), est when unmeasured
 LLAMA_NONRESIDENT_EST = 1.41           # llama.cpp keeps token_embd on host, est
 LLAMA_COMPUTE_EST = 0.60               # compute buffer at default ubatch, calibrated on 1 third-party XT run
+LLAMA_DEFAULT_UBATCH = 512             # llama.cpp -ub default; the compute buffer is scaled from it (est)
 BOARD_OVERHEAD = 0.05
 # RX 7900 XT reference rig, measured 2026-12-14 (Phase 0, Citron --vram board sampler at 50 ms, IQ3_XXS, 256K,
 # 65,024-token prompt): peak 18.496 GiB with DFlash2, 17.815 GiB without. The XTX-calibrated model gave
@@ -121,11 +122,16 @@ def _kv(backend: str, ctx: int, kv_type: str, estimated: list[str]) -> float:
     return ctx * (KV_Q8_GIB * KV_BYTES[kv_type] / KV_BYTES["q8_0"] + INDEX_KEYS_GIB)
 
 
-def _scratch(backend: str, wide_prefill: bool, estimated: list[str]) -> float:
+def _scratch(backend: str, wide_prefill: bool, estimated: list[str], ubatch: int = LLAMA_DEFAULT_UBATCH) -> float:
     if backend == "citron":
         return CITRON_STATE_SCRATCH + (CITRON_WIDE_PREFILL_EXTRA if wide_prefill else 0.0)
-    estimated.append("llama.cpp compute buffer (0.6 GiB est)")
-    return LLAMA_COMPUTE_EST
+    if ubatch == LLAMA_DEFAULT_UBATCH:
+        estimated.append("llama.cpp compute buffer (0.6 GiB est)")
+        return LLAMA_COMPUTE_EST
+    # activations per micro-batch grow with its token count; unmeasured above 512, so scaled linearly
+    est = LLAMA_COMPUTE_EST * ubatch / LLAMA_DEFAULT_UBATCH
+    estimated.append(f"llama.cpp compute buffer ({est:.2f} GiB est: 0.6 GiB at ubatch 512, scaled to {ubatch})")
+    return est
 
 
 def _drafter(backend: str, draft: bool, catalog: dict) -> float:
@@ -138,7 +144,7 @@ def _drafter(backend: str, draft: bool, catalog: dict) -> float:
 def fit(model_id: str, backend: str = "citron", gpus: int = 1, vram_gib: float | list[float] = 19.98,
         ram_gib: float = 31.0, ctx: int = 65_536, draft: bool = True, mode: str = "auto",
         kv_type: str = "q8_0", reserve: float = 0.5, cache_ram_gib: float = 2.0,
-        wide_prefill: bool = False, catalog: dict | None = None) -> FitResult:
+        wide_prefill: bool = False, catalog: dict | None = None, ubatch: int = LLAMA_DEFAULT_UBATCH) -> FitResult:
     """Return the per-card budget for one configuration.
 
     mode: single (one card), split (pipeline/layer split across all cards),
@@ -152,6 +158,10 @@ def fit(model_id: str, backend: str = "citron", gpus: int = 1, vram_gib: float |
         raise ValueError(f"gpus must be >= 1, got {gpus}")
     if ctx < 1:
         raise ValueError(f"ctx must be >= 1 token, got {ctx}")
+    if type(ubatch) is not int or ubatch < 1:
+        raise ValueError(f"ubatch must be an integer >= 1, got {ubatch}")
+    if backend == "citron" and ubatch != LLAMA_DEFAULT_UBATCH:
+        raise ValueError("--ubatch is a llama.cpp setting; Citron picks its own prefill batches")
     for label, v in (("vram", vram_gib if not isinstance(vram_gib, list) else None), ("ram", ram_gib),
                      ("reserve", reserve), ("cache-ram", cache_ram_gib)):
         if v is not None and (not math.isfinite(float(v)) or float(v) < 0):
@@ -173,7 +183,7 @@ def fit(model_id: str, backend: str = "citron", gpus: int = 1, vram_gib: float |
     est: list[str] = []
     w = _weights(model, backend, est)
     k = _kv(backend, ctx, kv_type, est)
-    s = _scratch(backend, wide_prefill, est)
+    s = _scratch(backend, wide_prefill, est, ubatch)
     d = _drafter(backend, draft, catalog)
     table = gib(model["host_table"]["bytes"])
 
@@ -286,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mode", default="auto", choices=["auto", "single", "split", "dual"],
                     help="single card, layer split, or one instance per card (default auto)")
     p.add_argument("--kv", default="q8_0", choices=sorted(KV_BYTES), help="KV cache type (default q8_0)")
+    p.add_argument("--ubatch", type=int, default=LLAMA_DEFAULT_UBATCH,
+                   help="llama.cpp physical batch (-ub, preset key ubatch; default 512): scales the compute buffer")
     p.add_argument("--reserve", type=float, default=0.5, help="GiB to keep free per card (1.75 if a desktop runs on it)")
     p.add_argument("--cache-ram", type=float, default=2.0,
                    help="Citron host prompt-cache budget GiB (default 2 = what tbx serve passes, --cache-ram 2048)")
@@ -316,7 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     if not a.model:
         p.error("--model is required (or use --list / --sweep)")
     try:
-        r = fit(a.model, a.backend, a.gpus, a.vram, a.ram, a.ctx, not a.no_draft, a.mode, a.kv, a.reserve, a.cache_ram)
+        r = fit(a.model, a.backend, a.gpus, a.vram, a.ram, a.ctx, not a.no_draft, a.mode, a.kv, a.reserve, a.cache_ram,
+                ubatch=a.ubatch)
     except (KeyError, ValueError) as e:   # unknown model id, unsupported backend
         p.error(e.args[0] if e.args else str(e))
     if a.json:

@@ -16,6 +16,9 @@
 #   closed: no readable junction temperature at start, or a card unreadable for 5 polls in a row, stops the run
 #   too (TBX_THERMAL_ALLOW_UNREADABLE=1 only warns).
 # Options:
+#   * the 2-card split also gets a prefill batch sweep (llama-bench -ub 1024 and 2048 next to the default 512) and
+#     an MTP A/B (bench/spec_ab.py: tbx's own pinned llama-server, plain vs --spec-type draft-mtp, at about 512 and
+#     32K prompt tokens). --quick skips both; each needs a little more free VRAM than the 2-card step.
 #   * --ram-sweep: citron-bench dflash (IQ3_XXS, python prompt, 256K) inside a
 #     systemd-run --user --scope with MemoryMax=8G/12G/16G/infinity, so the 20.27 GiB mmapped
 #     PLE n-gram table is forced to page from NVMe under tight limits. Records tok/s, major
@@ -73,6 +76,8 @@ first_match() { local f; for f in "$@"; do [ -e "$f" ] && { printf '%s\n' "$f"; 
 Q4XL=$(first_match "$MODELS"/unsloth/UD-Q4_K_XL/*00001-of-*.gguf)
 IQ4XS=$(first_match "$MODELS"/unsloth/iq4xs-bench/*00001-of-*.gguf)
 LBIN=$SRC/build/llama-vulkan/bin
+# MTP needs tbx's own pinned llama.cpp ('tbx build llama.cpp-vulkan'), not the llama.cpp copy bundled with Citron
+LSERVER=${TBX_LLAMA_SERVER:-$LAB/llama.cpp-vulkan/src/build/bin/llama-server}
 # seconds + PID: two runs in the same minute used to share a folder and inherit its stale .watchdog-stop flag
 STAMP=$(date +%Y%m%d-%H%M%S)-$$
 OUT=$LAB/results/phase0-$STAMP
@@ -161,7 +166,7 @@ MISSING=""
 for t in ruby rake spirv-as spirv-dis; do command -v $t >/dev/null || MISSING="$MISSING $t"; done
 [ -n "$MISSING" ] && say "missing tools:$MISSING -> apt: ruby ruby-dev rake ruby-webrick spirv-tools (needs the owner's approval); Citron steps will be skipped"
 
-for f in "$IQ3" "$DRAFT" "$LBIN/llama-bench" "$LBIN/llama-completion"; do [ -e "$f" ] || say "missing $f"; done
+for f in "$IQ3" "$DRAFT" "$LBIN/llama-bench" "$LBIN/llama-completion" "$LSERVER"; do [ -e "$f" ] || say "missing $f"; done
 
 PLAN=""
 add() { PLAN="$PLAN$1"$'\n'; }
@@ -175,6 +180,15 @@ fi
 if enough "$CARD" 19.5; then add "llamabench-iq4xs-1card"; else say "skip llama-bench IQ4_XS 1-card: needs >= 19.5 GiB free on $CARD"; fi
 if [ "$GPU_SET" = 1 ] && [ "$TWO_CARD" = 0 ]; then say "skip 2-card split: --gpu $GPU pins this run to one card (add --two-card to include it)"
 elif [ -n "$OTHER" ] && enough "$CARD" 13.0 && enough "$OTHER" 13.0 && [ -n "$Q4XL" ]; then add "llamabench-q4kxl-2card-layer"; else say "skip 2-card split: both cards need >= 13 GiB free"; fi
+if [ "$QUICK" = 0 ] && grep -qx "llamabench-q4kxl-2card-layer" <<< "$PLAN"; then
+  # free VRAM per card: the 2-card step's 13 GiB plus the bigger compute buffer (tbx fit --ubatch: +0.6 / +1.8 GiB)
+  for ub in 1024:13.6 2048:14.8; do
+    if enough "$CARD" "${ub#*:}" && enough "$OTHER" "${ub#*:}"; then add "llamabench-q4kxl-2card-layer-ub${ub%:*}"
+    else say "skip ubatch ${ub%:*} sweep: both cards need >= ${ub#*:} GiB free"; fi
+  done
+  if enough "$CARD" 13.5 && enough "$OTHER" 13.5; then add "llamaserver-q4kxl-2card-layer-mtp"
+  else say "skip MTP A/B: both cards need >= 13.5 GiB free (the MTP draft context)"; fi
+fi
 if [ "$RAMSWEEP" = 1 ]; then
   if [ "$HAVE_RUBY" = 1 ] && [ -z "$MISSING" ] && enough "$CARD" 18.0 && command -v systemd-run >/dev/null; then
     for m in 8G 12G 16G infinity; do add "ramsweep-mem-$m"; done
@@ -266,7 +280,7 @@ step() { # name, timeout seconds, command...
   [ -e "$STOP" ] && { say "skip $name ($(head -c 80 "$STOP" 2>/dev/null || echo watchdog))"; return 0; }
   say ">>> $name"; local t0; t0=$(date +%s)
   run_tracked timeout --signal=TERM --kill-after=30 "$to" "$@" > "$OUT/$name.out" 2>&1; local rc=$?
-  say "<<< $name rc=$rc in $(( $(date +%s) - t0 ))s"; grep -E 'eval time|first token|decode |dflash2 +[0-9]|rounds,|prompt eval|t/s|"avg_ts"' "$OUT/$name.out" | head -12
+  say "<<< $name rc=$rc in $(( $(date +%s) - t0 ))s"; grep -E 'eval time|first token|decode |dflash2 +[0-9]|rounds,|prompt eval|t/s|"avg_ts"|"tg_speedup"' "$OUT/$name.out" | head -12
   [ "$RIG_GUARDS" = 1 ] && watch_ports_ok
   return 0
 }
@@ -286,6 +300,10 @@ for s in $PLAN; do
     citron-llama-python-64k)     step "$s" 2400 env NODEVICE_SELECT=1 GGML_VK_VISIBLE_DEVICES="$GPU" "${NICE[@]}" bin/citron-bench llama --model "$IQ3" --prompt python --context-size 65536 --label "xt-$s" ;;
     llamabench-iq4xs-1card)      step "$s" 1800 "${NICE[@]}" "$LBIN/llama-bench" -m "$IQ4XS" -dev "Vulkan$GPU" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -p 512,4096 -n 128 -r 3 -o json ;;
     llamabench-q4kxl-2card-layer) step "$s" 2400 "${NICE[@]}" "$LBIN/llama-bench" -m "$Q4XL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -sm layer -ts 1/1 -p 512,4096 -n 128 -r 3 -o json ;;
+    llamabench-q4kxl-2card-layer-ub*)   # prefill only: the micro-batch size does not change one-token decode
+      step "$s" 2400 "${NICE[@]}" "$LBIN/llama-bench" -m "$Q4XL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -sm layer -ts 1/1 -b 2048 -ub "${s##*-ub}" -p 512,4096 -n 0 -r 3 -o json ;;
+    llamaserver-q4kxl-2card-layer-mtp)
+      step "$s" 3600 "${NICE[@]}" python3 "$REPO/bench/spec_ab.py" --bin "$LSERVER" --model "$Q4XL" --label "$s" --split-mode layer --tensor-split 1,1 --ctx 65536 --spec draft-mtp --draft-max 2 --prompts 512,32768 --log-dir "$OUT" ;;
   esac
 done
 cp -f "$SRC"/build/iterate/xt-* "$OUT/" 2>/dev/null
