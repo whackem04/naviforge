@@ -15,10 +15,10 @@ jobs:
       # actions pinned by commit SHA (tag in the comment); verified with git ls-remote against the tag on 2026-12-18.
       # Node 24 releases: GitHub removed Node 20 from its runners on 2026-09-23 (checkout v4.4.0 and setup-python
       # v5.6.0 declared node20).
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y shellcheck bubblewrap
